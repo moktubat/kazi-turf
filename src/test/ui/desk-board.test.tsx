@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-// DeskBoard (2026-11-17): passed hours hidden, wrap layout, a plain tap (no long press / ⋯
+// DeskBoard (2026-11-17): passed hours hidden, Book page table layout, a plain tap (no long press / ⋯
 // button) routed by mode, and the updated walk-in hint.
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
@@ -44,12 +44,49 @@ describe("DeskBoard", () => {
         expect(slotButtons()).toHaveLength(0);
     });
 
-    it("lays slots out in a wrapping row with content-width cards", () => {
-        setup([pitch([c(10, "AVAILABLE"), c(11, "AVAILABLE")])]);
-        const [first] = slotButtons();
-        expect(first.className).toContain("w-fit");
-        expect(first.parentElement!.className).toContain("flex-wrap");
-        expect(first.parentElement!.className).not.toContain("overflow-x-auto");
+    it("lays slots out as the Book page table", () => {
+        setup([pitch([
+            c(10, "AVAILABLE"),
+            c(11, "BOOKED", { booking: { code: "KZ1", customerName: "Rahim", bookingStatus: "CONFIRMED", paymentStatus: "PAID", balanceDue: 0 } }),
+        ])]);
+        for (const h of ["Time Slot", "Price", "Status", "Action"]) expect(screen.getByText(h)).toBeTruthy();
+        const [open, booked] = slotButtons();
+        for (const row of [open, booked]) {
+            expect(row.className).toContain("grid-cols");
+            expect(row.className).toContain("last:rounded-b-2xl");
+        }
+        expect(open.textContent).toContain("10:00 AM - 11:00 AM");
+        expect(open.textContent).toContain("Book Now");
+        expect(booked.textContent).toContain("View booking");
+    });
+
+    it("Enter and Space open a slot; other keys do not", () => {
+        const p = pitch([c(10, "AVAILABLE")]);
+        const { onAvailable } = setup([p]);
+        const [row] = slotButtons();
+        expect(row.tabIndex).toBe(0);
+        fireEvent.keyDown(row, { key: "Enter" });
+        fireEvent.keyDown(row, { key: " " });
+        fireEvent.keyDown(row, { key: "a" });
+        expect(onAvailable).toHaveBeenCalledTimes(2);
+        expect(onAvailable).toHaveBeenCalledWith("p1", p.cells[0]);
+    });
+
+    it("a claimed slot with no booking to open is not a button", () => {
+        setup([pitch([c(10, "BOOKED")])]);
+        expect(slotButtons()).toHaveLength(0);
+    });
+
+    it("arrow keys (including Up / Down) move between field tabs one at a time", () => {
+        setup([pitch([c(10, "AVAILABLE")], "p1", "A"), pitch([c(10, "AVAILABLE")], "p2", "B"), pitch([c(10, "AVAILABLE")], "p3", "C")]);
+        const selected = () => screen.getAllByRole("tab").find((t) => t.getAttribute("aria-selected") === "true")!;
+        fireEvent.keyDown(selected(), { key: "ArrowDown" });
+        expect(selected().textContent).toBe("B");
+        fireEvent.keyDown(selected(), { key: "ArrowRight" });
+        expect(selected().textContent).toBe("C");
+        fireEvent.keyDown(selected(), { key: "ArrowUp" });
+        expect(selected().textContent).toBe("B");
+        expect(document.activeElement).toBe(selected());
     });
 
     it("has no long-press / ⋯ hold button on open slots any more", () => {
@@ -93,7 +130,7 @@ describe("DeskBoard", () => {
         ])]);
         const [due, paid] = slotButtons();
         expect(due.getAttribute("aria-label")).toContain("Checked in · Due");
-        expect(due.className).toContain("border-booked/60");
+        expect(screen.getByText("Checked in · Due").className).toContain("ring-booked/60");
         expect(due.textContent).toContain("Due ৳1,700");
         expect(paid.getAttribute("aria-label")).toContain("Checked in,");
         expect(paid.getAttribute("aria-label")).not.toContain("Due");

@@ -9,7 +9,13 @@ import type { SlotStatus } from "@/types";
 import { Tabs } from "@/components/ui/Tabs";
 
 // Status = color + icon + text, never color alone.
-const statusLook: Record<SlotStatus, { label: string; icon: React.ElementType; badge: string }> = {
+export interface SlotLook {
+    label: string;
+    icon: React.ElementType;
+    badge: string;
+}
+
+export const statusLook: Record<SlotStatus, SlotLook> = {
     AVAILABLE: { label: "Available", icon: Check, badge: "bg-emerald/25 text-evergreen" },
     HELD: { label: "Held", icon: Timer, badge: "bg-held-soft text-held" },
     BOOKED: { label: "Booked", icon: X, badge: "bg-booked-soft text-booked" },
@@ -18,7 +24,7 @@ const statusLook: Record<SlotStatus, { label: string; icon: React.ElementType; b
 };
 
 const HEAD = "px-3 py-2.5 text-left font-heading text-xs font-bold uppercase tracking-[0.14em] text-teal";
-const GRID =
+export const SLOT_GRID =
     "grid grid-cols-[minmax(0,1fr)_5rem_7.5rem] items-center md:grid-cols-[minmax(0,1fr)_8.5rem_9rem_8.5rem]";
 
 /**
@@ -118,19 +124,10 @@ export function SlotTable({
             )}
 
             {/* Legend */}
-            <ul className="flex flex-wrap gap-2" aria-label="Slot legend">
-                {(["AVAILABLE", "HELD", "BOOKED", "MAINTENANCE"] as SlotStatus[]).map((s) => {
-                    const { label, icon: Icon, badge } = statusLook[s];
-                    return (
-                        <li
-                            key={s}
-                            className={cn("inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-semibold", badge)}
-                        >
-                            <Icon size={12} aria-hidden /> {label}
-                        </li>
-                    );
-                })}
-            </ul>
+            <SlotLegend
+                label="Slot legend"
+                items={(["AVAILABLE", "HELD", "BOOKED", "MAINTENANCE"] as SlotStatus[]).map((k) => statusLook[k])}
+            />
 
             {shownPitches.map((p) => (
                 <section
@@ -150,13 +147,7 @@ export function SlotTable({
                         </p>
                     </div>
 
-                    {/* Table head — 4 columns on desktop, 3 on mobile (Action hides; the row itself is tappable) */}
-                    <div className={cn(GRID, "mt-3 border-b border-evergreen/10 bg-evergreen/[0.04]")}>
-                        <div className={HEAD}>Time Slot</div>
-                        <div className={HEAD}>Price</div>
-                        <div className={HEAD}>Status</div>
-                        <div className={cn(HEAD, "hidden md:block")}>Action</div>
-                    </div>
+                    <SlotTableHead />
 
                     <div className="divide-y divide-evergreen/10">
                         {p.cells.map((c) => (
@@ -174,24 +165,60 @@ export function SlotTable({
     );
 }
 
-function SlotRow({ cell, selected, onToggle }: { cell: Cell; selected: boolean; onToggle: () => void }) {
-    const available = cell.status === "AVAILABLE";
-    const look = statusLook[displayStatus(cell)];
-    const StatusIcon = selected ? Check : look.icon;
+/** Status key above the table. */
+export function SlotLegend({ label, items }: { label: string; items: SlotLook[] }) {
+    return (
+        <ul className="flex flex-wrap gap-2" aria-label={label}>
+            {items.map(({ label: text, icon: Icon, badge }) => (
+                <li
+                    key={text}
+                    className={cn("inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-semibold", badge)}
+                >
+                    <Icon size={12} aria-hidden /> {text}
+                </li>
+            ))}
+        </ul>
+    );
+}
 
+/** Table head — 4 columns on desktop, 3 on mobile (Action hides; the row itself is tappable) */
+export function SlotTableHead() {
+    return (
+        <div className={cn(SLOT_GRID, "mt-3 border-b border-evergreen/10 bg-evergreen/[0.04]")}>
+            <div className={HEAD}>Time Slot</div>
+            <div className={HEAD}>Price</div>
+            <div className={HEAD}>Status</div>
+            <div className={cn(HEAD, "hidden md:block")}>Action</div>
+        </div>
+    );
+}
+
+/** The Time, Price and Status columns of one row (the Staff Desk adds `detail` under the time). */
+export function SlotCells({
+    cell,
+    look,
+    selected = false,
+    detail,
+    wrapStatus = false,
+}: {
+    cell: Cell;
+    look: SlotLook;
+    selected?: boolean;
+    detail?: React.ReactNode;
+    /** Let a label longer than the column break onto a second line. */
+    wrapStatus?: boolean;
+}) {
+    const StatusIcon = selected ? Check : look.icon;
     const isSurcharge = cell.hasDiscount && cell.price > cell.originalPrice;
     const priceColor = isSurcharge ? "text-held" : "text-teal";
 
-    const priceLabel = cell.hasDiscount
-        ? `${formatBDT(cell.originalPrice)} ${isSurcharge ? "marked up to" : "discounted to"} ${formatBDT(cell.price)}`
-        : formatBDT(cell.price);
-
-    const head = (
+    return (
         <>
             <div className="min-w-0 px-3 py-3">
                 <p className={cn("font-heading text-sm font-bold tabular-nums sm:text-base", selected && "text-teal")}>
                     {formatTime12(cell.start)} - {formatTime12(cell.end)}
                 </p>
+                {detail}
             </div>
             <div className="px-3 py-3 text-right md:text-left">
                 {cell.hasDiscount ? (
@@ -212,7 +239,8 @@ function SlotRow({ cell, selected, onToggle }: { cell: Cell; selected: boolean; 
             <div className="px-2 py-3 sm:px-3">
                 <span
                     className={cn(
-                        "inline-flex items-center gap-1 whitespace-nowrap rounded-full px-2.5 py-1 text-xs font-semibold",
+                        "inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-xs font-semibold",
+                        wrapStatus ? "[&>svg]:shrink-0" : "whitespace-nowrap",
                         selected ? "bg-teal text-white" : look.badge
                     )}
                 >
@@ -221,11 +249,24 @@ function SlotRow({ cell, selected, onToggle }: { cell: Cell; selected: boolean; 
             </div>
         </>
     );
+}
+
+function SlotRow({ cell, selected, onToggle }: { cell: Cell; selected: boolean; onToggle: () => void }) {
+    const available = cell.status === "AVAILABLE";
+    const look = statusLook[displayStatus(cell)];
+
+    const isSurcharge = cell.hasDiscount && cell.price > cell.originalPrice;
+
+    const priceLabel = cell.hasDiscount
+        ? `${formatBDT(cell.originalPrice)} ${isSurcharge ? "marked up to" : "discounted to"} ${formatBDT(cell.price)}`
+        : formatBDT(cell.price);
+
+    const head = <SlotCells cell={cell} look={look} selected={selected} />;
 
     // Available rows are tappable; the rest render as plain rows (Action shows why).
     if (!available) {
         return (
-            <div className={cn(GRID, "bg-evergreen/[0.03] text-evergreen/60 last:rounded-b-2xl")}>
+            <div className={cn(SLOT_GRID, "bg-evergreen/[0.03] text-evergreen/60 last:rounded-b-2xl")}>
                 {head}
                 <div className="hidden px-3 py-3 text-sm font-medium md:block">{look.label}</div>
             </div>
@@ -246,7 +287,7 @@ function SlotRow({ cell, selected, onToggle }: { cell: Cell; selected: boolean; 
                 }
             }}
             className={cn(
-                GRID,
+                SLOT_GRID,
                 // last: the pitch section clips content at its rounded-2xl corners,
                 // so the bottom row must share the curve — otherwise its inset
                 // selection ring loses the bottom-left and bottom-right corners.

@@ -227,9 +227,9 @@ export function StaffDesk({
             </div>
 
             {status === "loading" && !board && (
-                <div role="status" aria-busy aria-label="Loading board" className="grid grid-cols-3 gap-2 sm:grid-cols-6">
-                    {Array.from({ length: 12 }).map((_, i) => (
-                        <div key={i} className="h-[5.75rem] animate-pulse rounded-xl bg-evergreen/10" />
+                <div role="status" aria-busy aria-label="Loading board" className="space-y-2">
+                    {Array.from({ length: 10 }).map((_, i) => (
+                        <div key={i} className="h-14 animate-pulse rounded-xl bg-evergreen/10" />
                     ))}
                 </div>
             )}

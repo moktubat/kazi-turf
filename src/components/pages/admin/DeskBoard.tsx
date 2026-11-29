@@ -4,7 +4,17 @@ import { CalendarPlus, LogIn, LogOut, Wrench } from "lucide-react";
 import { cn } from "@/lib/cn";
 import { formatBDT, formatTime12 } from "@/lib/format";
 import type { BoardCell, BoardPitch } from "@/types/admin";
-import { slotLook } from "../booking/SlotChip";
+import { Tabs } from "@/components/ui/Tabs";
+import { SLOT_GRID, SlotCells, SlotLegend, SlotTableHead, statusLook, type SlotLook } from "../booking/SlotTable";
+
+// Desk-only states, in the same badge style as the Book page statuses.
+const CHECKED_IN: SlotLook = { label: "Checked in", icon: LogIn, badge: "bg-mint text-teal" };
+const CHECKED_IN_DUE: SlotLook = {
+    label: "Checked in · Due",
+    icon: LogIn,
+    badge: "bg-mint text-teal ring-2 ring-inset ring-booked/60",
+};
+const CHECKED_OUT: SlotLook = { label: "Checked out", icon: LogOut, badge: "bg-teal/15 text-teal" };
 
 /** Arrow keys / Home / End move the selection in a tab list or radio group and focus the new item. */
 function moveWithKeys<T extends string>(e: React.KeyboardEvent, ids: T[], current: T, select: (id: T) => void, domId: (id: T) => string) {
@@ -20,7 +30,7 @@ function moveWithKeys<T extends string>(e: React.KeyboardEvent, ids: T[], curren
     document.getElementById(domId(ids[next]))?.focus();
 }
 
-function Cell({ cell, onOpen }: { cell: BoardCell; onOpen: () => void }) {
+function Row({ cell, mode, onOpen }: { cell: BoardCell; mode: "book" | "manage"; onOpen: () => void }) {
     const bk = cell.booking;
     const available = cell.status === "AVAILABLE";
     // Tappable: open slots, anything with a booking, staff blocks and manual holds.
@@ -31,52 +41,70 @@ function Cell({ cell, onOpen }: { cell: BoardCell; onOpen: () => void }) {
     const checkedOut = bk?.bookingStatus === "COMPLETED";
     // Checked in without paying the balance yet: money still to collect.
     const checkedInDue = checkedIn && (bk?.balanceDue ?? 0) > 0;
-    const look = slotLook[cell.status];
-    const Icon = checkedOut ? LogOut : checkedIn ? LogIn : look.icon;
+    const base = checkedOut ? CHECKED_OUT : checkedInDue ? CHECKED_IN_DUE : checkedIn ? CHECKED_IN : statusLook[cell.status];
     // Tell a staff hold apart from a customer's online hold (they pay within minutes).
-    const label = checkedOut
-        ? "Checked out"
-        : checkedIn
-            ? checkedInDue ? "Checked in · Due" : "Checked in"
-            : cell.status === "HELD"
-                ? bk ? "Held · customer paying" : "Held by staff"
-                : look.label;
+    const label =
+        !checkedIn && !checkedOut && cell.status === "HELD" ? (bk ? "Held · customer paying" : "Held by staff") : base.label;
+
+    const columns = (
+        <SlotCells
+            cell={cell}
+            look={{ ...base, label }}
+            wrapStatus
+            detail={
+                bk ? (
+                    <>
+                        <p className="truncate text-xs font-medium text-evergreen">{bk.customerName}</p>
+                        {bk.balanceDue > 0 && <p className="text-xs font-bold text-booked">Due {formatBDT(bk.balanceDue)}</p>}
+                    </>
+                ) : cell.reason ? (
+                    <p className="truncate text-xs">{cell.reason}</p>
+                ) : null
+            }
+        />
+    );
+
+    // Same rows as the Book page table (see SlotRow in SlotTable).
+    if (!interactive) {
+        return (
+            <div className={cn(SLOT_GRID, "bg-evergreen/[0.03] text-evergreen/60 last:rounded-b-2xl")}>
+                {columns}
+                <div className="hidden px-3 py-3 text-sm font-medium md:block">{label}</div>
+            </div>
+        );
+    }
 
     return (
-        // The card hugs its text and padding (w-fit), so it is only as wide as its
-        // content. min-w-0 / max-w-full keep the truncating spans working when a
-        // narrow screen squeezes a column.
-        <button
-            type="button"
-            disabled={!interactive}
+        <div
+            role="button"
+            tabIndex={0}
             aria-label={`${formatTime12(cell.start)} to ${formatTime12(cell.end)}, ${label}${bk ? `, ${bk.customerName}, ${bk.code}` : ""}${cell.reason ? `, ${cell.reason}` : ""}`}
             onClick={onOpen}
+            onKeyDown={(e) => {
+                if (e.key === "Enter" || e.key === " ") {
+                    e.preventDefault();
+                    onOpen();
+                }
+            }}
             className={cn(
-                "flex min-h-[5.75rem] w-fit min-w-0 max-w-full flex-col items-start justify-between rounded-xl border-2 px-2.5 py-2 text-left transition-colors disabled:cursor-not-allowed",
-                checkedOut
-                    ? "border-teal/60 bg-teal/15 text-teal"
-                    : checkedInDue
-                        ? "border-booked/60 bg-mint text-teal"
-                        : checkedIn
-                            ? "border-teal/40 bg-mint text-teal"
-                            : look.cls
+                SLOT_GRID,
+                // The panel clips its overflow, so the focus ring is drawn inside the row.
+                "group cursor-pointer transition-colors last:rounded-b-2xl hover:bg-mint/50 focus-visible:-outline-offset-2",
+                !available && "bg-evergreen/[0.03] text-evergreen/60"
             )}
         >
-            <span className="font-heading text-base font-bold leading-tight">{formatTime12(cell.start)}</span>
-            <span className="flex items-center gap-1 text-xs font-semibold">
-                <Icon size={12} aria-hidden /> {label}
-            </span>
-            {bk ? (
-                <span className="w-full min-w-0">
-                    <span className="block truncate text-xs font-medium">{bk.customerName}</span>
-                    {bk.balanceDue > 0 && <span className="block text-xs font-bold text-booked">Due {formatBDT(bk.balanceDue)}</span>}
-                </span>
-            ) : cell.reason ? (
-                <span className="block w-full truncate text-xs">{cell.reason}</span>
-            ) : (
-                <span className="text-xs font-semibold">{formatBDT(cell.price)}</span>
-            )}
-        </button>
+            {columns}
+            {/* Visual cue only: the whole row is the button, so no nested control here. */}
+            <div aria-hidden className="hidden px-3 py-3 md:block">
+                {available ? (
+                    <span className="inline-flex min-h-9 items-center gap-1.5 whitespace-nowrap rounded-lg bg-teal px-3 font-heading text-sm font-semibold text-white transition-colors group-hover:bg-evergreen">
+                        {mode === "manage" ? "Hold / block" : "Book Now"}
+                    </span>
+                ) : (
+                    <span className="whitespace-nowrap text-sm font-medium">{bk ? "View booking" : "Manage slot"}</span>
+                )}
+            </div>
+        </div>
     );
 }
 
@@ -117,7 +145,7 @@ export function DeskBoard({
     const cells = active.cells.filter((c) => c.status !== "PAST");
 
     return (
-        <div className="space-y-4">
+        <div className="space-y-5">
             {/* What does a tap do? */}
             <div className="space-y-2">
                 <p className="text-sm font-semibold">Tap a slot to:</p>
@@ -148,102 +176,75 @@ export function DeskBoard({
                 <p className="text-xs text-evergreen/70" aria-live="polite">{current.hint}</p>
             </div>
 
-            {/* Legend */}
-            <ul className="flex flex-wrap gap-2 text-xs font-semibold" aria-label="Board legend">
-                {[
-                    [mode === "manage" ? "Available: tap to hold or block" : "Available: tap to add a walk-in", "border-emerald bg-emerald/15"],
-                    ["Held (by staff, or a customer paying online)", "border-held/40 bg-held-soft text-held"],
-                    ["Booked", "border-booked/40 bg-booked-soft text-booked"],
-                    ["Checked in", "border-teal/40 bg-mint text-teal"],
-                    ["Checked in · Due (balance not paid)", "border-booked/60 bg-mint text-teal"],
-                    ["Checked out (payment complete)", "border-teal/60 bg-teal/15 text-teal"],
-                    ["Maintenance", "border-maint/40 bg-maint-soft text-maint"],
-                ].map(([text, cls]) => (
-                    <li key={text} className={`rounded-full border px-2.5 py-1 ${cls}`}>
-                        {text}
-                    </li>
-                ))}
-            </ul>
-
-            {/* Pitch selector — content-width tabs, horizontal scroll when overflow */}
+            {/* Field tabs. Up / Down also move between fields, on top of the shared tabs' own keys. */}
             {pitches.length > 1 && (
                 <div
-                    role="tablist"
-                    aria-label="Select pitch"
-                    className="scrollbar-thin -mx-1 overflow-x-auto px-1 pb-1"
+                    onKeyDown={(e) => {
+                        if (e.key === "ArrowUp" || e.key === "ArrowDown")
+                            moveWithKeys(e, pitches.map((p) => p.id), active.id, setActiveId, (id) => `tab-${id}`);
+                    }}
                 >
-                    <div className="flex w-max gap-2">
-                        {pitches.map((p) => {
-                            const isActive = p.id === active.id;
-                            return (
-                                <button
-                                    key={p.id}
-                                    type="button"
-                                    role="tab"
-                                    id={`desk-tab-${p.id}`}
-                                    aria-selected={isActive}
-                                    aria-controls={isActive ? `panel-${p.id}` : undefined}
-                                    tabIndex={isActive ? 0 : -1}
-                                    onClick={() => setActiveId(p.id)}
-                                    onKeyDown={(e) => moveWithKeys(e, pitches.map((x) => x.id), active.id, setActiveId, (id) => `desk-tab-${id}`)}
-                                    className={cn(
-                                        "flex min-h-12 shrink-0 flex-col items-start gap-0.5 rounded-xl border-2 px-4 py-2 text-left transition-all",
-                                        isActive
-                                            ? "border-teal bg-teal text-white shadow-md"
-                                            : "border-evergreen/15 bg-surface text-evergreen hover:border-teal hover:bg-mint/40"
-                                    )}
-                                >
-                                    <span className="whitespace-nowrap font-heading text-sm font-bold">{p.name}</span>
-                                    <span
-                                        className={cn(
-                                            "whitespace-nowrap text-xs",
-                                            isActive ? "text-white/80" : "text-evergreen/60"
-                                        )}
-                                    >
-                                        {p.sport} · {p.format}
-                                    </span>
-                                </button>
-                            );
-                        })}
-                    </div>
+                    <Tabs
+                        label="Select pitch"
+                        items={pitches.map((p) => ({ id: p.id, label: p.name }))}
+                        value={active.id}
+                        onChange={setActiveId}
+                        className="scrollbar-thin"
+                    />
                 </div>
             )}
+
+            <SlotLegend
+                label="Board legend"
+                items={[
+                    { ...statusLook.AVAILABLE, label: mode === "manage" ? "Available: tap to hold or block" : "Available: tap to add a walk-in" },
+                    { ...statusLook.HELD, label: "Held (by staff, or a customer paying online)" },
+                    statusLook.BOOKED,
+                    CHECKED_IN,
+                    { ...CHECKED_IN_DUE, label: "Checked in · Due (balance not paid)" },
+                    { ...CHECKED_OUT, label: "Checked out (payment complete)" },
+                    statusLook.MAINTENANCE,
+                ]}
+            />
 
             {/* Active pitch only */}
             <section
                 key={active.id}
                 role="tabpanel"
                 id={`panel-${active.id}`}
-                {...(pitches.length > 1 ? { "aria-labelledby": `desk-tab-${active.id}` } : { "aria-label": active.name })}
-                className="rounded-2xl border border-evergreen/10 bg-surface p-4 shadow-sm"
+                {...(pitches.length > 1 ? { "aria-labelledby": `tab-${active.id}` } : { "aria-label": active.name })}
+                className="overflow-hidden rounded-2xl border border-evergreen/10 bg-surface shadow-sm"
             >
-                <div className="mb-2 flex flex-wrap items-baseline gap-x-3">
+                <div className="flex flex-wrap items-baseline gap-x-3 px-4 pt-4">
                     {/* h2: the page's h1 is "Staff Desk"; there is no h2 in between */}
                     <h2 className="text-base font-bold">{active.name}</h2>
                     <p className="text-sm text-evergreen/70">
                         {active.sport} · {active.format}
+                        {active.maxConsecutiveSlots > 1 && ` · up to ${active.maxConsecutiveSlots} consecutive slots`}
                     </p>
                 </div>
-                {/* Slots flow left to right and wrap onto new rows — each card is
-                    only as wide as its text and cards sit right next to each other
-                    with a tight 8px gap: no uneven holes, no horizontal scrolling. */}
-                <div className="flex flex-wrap gap-2">
-                    {cells.map((c) => (
-                        <Cell
-                            key={c.cellStart}
-                            cell={c}
-                            onOpen={() => {
-                                // A customer's booking or online hold always opens the booking: staff
-                                // slot management never touches customer bookings.
-                                if (c.booking) onBooking(c.booking.code);
-                                else if (c.status === "AVAILABLE") (mode === "manage" ? onBlock : onAvailable)(active.id, c);
-                                else if (c.status === "MAINTENANCE" || c.status === "HELD") onBlock(active.id, c);
-                            }}
-                        />
-                    ))}
-                </div>
-                {cells.length === 0 && (
-                    <p className="text-sm text-evergreen/70">No slots left to show for this day.</p>
+                {cells.length === 0 ? (
+                    <p className="p-8 text-center text-sm text-evergreen/70">No slots left to show for this day.</p>
+                ) : (
+                    <>
+                        <SlotTableHead />
+                        <div className="divide-y divide-evergreen/10">
+                            {cells.map((c) => (
+                                <Row
+                                    key={c.cellStart}
+                                    cell={c}
+                                    mode={mode}
+                                    onOpen={() => {
+                                        // A customer's booking or online hold always opens the booking: staff
+                                        // slot management never touches customer bookings.
+                                        if (c.booking) onBooking(c.booking.code);
+                                        else if (c.status === "AVAILABLE") (mode === "manage" ? onBlock : onAvailable)(active.id, c);
+                                        else if (c.status === "MAINTENANCE" || c.status === "HELD") onBlock(active.id, c);
+                                    }}
+                                />
+                            ))}
+                        </div>
+                    </>
                 )}
             </section>
         </div>
