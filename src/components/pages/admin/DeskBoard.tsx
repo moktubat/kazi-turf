@@ -12,7 +12,7 @@ const CHECKED_IN: SlotLook = { label: "Checked in", icon: LogIn, badge: "bg-mint
 const CHECKED_IN_DUE: SlotLook = {
     label: "Checked in · Due",
     icon: LogIn,
-    badge: "bg-mint text-teal ring-2 ring-inset ring-booked/60",
+    badge: "bg-held-soft text-held",
 };
 const CHECKED_OUT: SlotLook = { label: "Checked out", icon: LogOut, badge: "bg-teal/15 text-teal" };
 

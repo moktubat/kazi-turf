@@ -130,7 +130,9 @@ describe("DeskBoard", () => {
         ])]);
         const [due, paid] = slotButtons();
         expect(due.getAttribute("aria-label")).toContain("Checked in · Due");
-        expect(screen.getByText("Checked in · Due").className).toContain("ring-booked/60");
+        const badge = screen.getByText("Checked in · Due").className;
+        expect(badge).toContain("bg-held-soft");
+        expect(badge).not.toContain("ring");
         expect(due.textContent).toContain("Due ৳1,700");
         expect(paid.getAttribute("aria-label")).toContain("Checked in,");
         expect(paid.getAttribute("aria-label")).not.toContain("Due");
