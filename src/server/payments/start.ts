@@ -151,12 +151,17 @@ export async function startBkashPayment(
     }
 
     try {
-        const r = await bkashCreate({
-            amount: payment.amount,
-            invoice: payment.invoice!,
-            payerReference: b.phone,
-            callbackURL: `${base}/api/payments/bkash/callback`,
-        });
+        const r = await bkashCreate(
+            {
+                amount: payment.amount,
+                invoice: payment.invoice!,
+                payerReference: b.phone,
+                callbackURL: `${base}/api/payments/bkash/callback`,
+            },
+            // Tags the grant/create API logs (bkash_api_logs) with this payment attempt so the
+            // bKash team's sandbox export can correlate grant → create → execute.
+            { correlationId: payment.id, bookingRef: b.bookingCode }
+        );
         await PaymentModel.updateOne({ id: payment.id }, { $set: { providerPaymentId: r.paymentId } });
         return { redirectUrl: r.redirectUrl };
     } catch (e) {

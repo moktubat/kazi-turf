@@ -9,6 +9,7 @@ import { plain } from "@/server/db/util";
 import { AppError } from "@/server/http";
 import type { Payment } from "@/types/ops";
 import { bkashExecute, bkashQuery, type RemotePayment } from "./bkash";
+import type { BkashCallCtx } from "./bkashLog";
 import { sendBookingConfirmationEmail } from "../email/bookingConfirmation";
 import { runAfterResponse } from "../background";
 
@@ -47,9 +48,9 @@ export function settlePayment(paymentId: string, hint: Hint, now: Date = new Dat
     return run;
 }
 
-async function tryExecute(p: Payment): Promise<RemotePayment | null> {
+async function tryExecute(p: Payment, ctx?: BkashCallCtx): Promise<RemotePayment | null> {
     try {
-        return await bkashExecute(p.providerPaymentId!);
+        return await bkashExecute(p.providerPaymentId!, ctx);
     } catch (e) {
         // Outcome unknown: the status query decides. Logged so a failing bKash API is visible.
         console.warn(`[bkash] execute failed for payment ${p.id}, checking status instead:`, errText(e));
@@ -74,15 +75,23 @@ async function doSettle(id: string, hint: Hint, now: Date): Promise<SettleResult
         return age > abandonAfter ? applyFailed(p, "CREATE_FAILED", now) : "PENDING";
     }
 
+    // One correlation id per attempt: ties the execute/query API logs (bkash_api_logs) to the
+    // same sandbox transaction as the grant/create logged when the payment was started.
+    const logCtx: BkashCallCtx = {
+        correlationId: p.id,
+        bookingRef: (await findBookingById(p.bookingId))?.bookingCode,
+        invoice: p.invoice,
+        paymentId: p.providerPaymentId,
+    };
     let remote: RemotePayment;
     try {
         // A "success" redirect is only a hint. Money is confirmed by bKash's own answer below.
-        let done = hint === "success" ? await tryExecute(p) : null;
+        let done = hint === "success" ? await tryExecute(p, logCtx) : null;
         if (done?.state !== "COMPLETED") {
-            const q = await bkashQuery(p.providerPaymentId);
+            const q = await bkashQuery(p.providerPaymentId, logCtx);
             done = q;
             if (q.state === "OPEN" && q.authorized && hint === "reconcile") {
-                const ex = await tryExecute(p);
+                const ex = await tryExecute(p, logCtx);
                 if (ex?.state === "COMPLETED") done = ex;
             }
         }

@@ -384,3 +384,32 @@ export const RateLimitModel = reg("RateLimit", rateLimit);
 export const allModels = () => Object.values(mongoose.models);
 export const EmailOtpModel = reg("EmailOtp", emailOtp);
 export const ResetTokenModel = reg("ResetToken", resetToken);
+
+/* ---------- bKash API log (QC handover) ----------
+   One document per bKash API RESPONSE (and per transport error): grant token, create,
+   execute, query, refresh and refunds. Bodies are SANITIZED before persistence (tokens,
+   credentials — see bkashLog.ts maskPayload); correlationId ties the calls of one payment
+   attempt together. Read by the Super-Admin-only /api/admin/bkash-logs export. */
+const bkashApiLog = new Schema(
+    {
+        id,
+        correlationId: { type: String, required: true, index: true },
+        operation: { type: String, required: true }, // API path, e.g. /tokenized-checkout/payment/create
+        provider: { type: String, enum: ["BKASH"], required: true },
+        event: { type: String, enum: ["response", "error"], required: true },
+        ok: { type: Boolean, required: true }, // 2xx response (false for transport errors / non-2xx)
+        httpStatus: Number, // undefined for transport errors (fetch threw)
+        bookingRef: String, // booking code, when the caller knows it
+        invoice: String, // merchantInvoiceNumber of the attempt
+        paymentId: String, // bKash paymentID, when known
+        body: Schema.Types.Mixed, // sanitized response body (secrets redacted)
+        message: String, // transport error text, when the call failed to reach bKash
+        ts: { type: String, required: true }, // ISO timestamp of the response
+    },
+    opts
+);
+bkashApiLog.index({ correlationId: 1, ts: 1 });
+bkashApiLog.index({ invoice: 1 });
+bkashApiLog.index({ paymentId: 1 });
+bkashApiLog.index({ bookingRef: 1 });
+export const BkashApiLogModel = reg("BkashApiLog", bkashApiLog);

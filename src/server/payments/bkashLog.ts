@@ -10,6 +10,7 @@
 // - On by default against the sandbox (what QC needs); OFF against the live gateway and in
 //   tests unless BKASH_LOG=true. Set BKASH_LOG=false to force off, BKASH_LOG_DIR to relocate.
 import "server-only";
+import { randomUUID } from "node:crypto";
 import { appendFile, mkdir } from "node:fs/promises";
 import path from "node:path";
 
@@ -74,12 +75,73 @@ export interface BkashLogEvent {
     message?: string;
 }
 
-/** Fire-and-forget JSON-line append. Never throws; errors are visible in the server console. */
-export function logBkash(e: BkashLogEvent, baseUrl?: string): void {
+/** Correlation context threaded from the payment flow: ties grant → create → execute together. */
+export interface BkashCallCtx {
+    /** Our payment record's UUID (the attempt), or another stable id when no payment exists yet. */
+    correlationId?: string;
+    bookingRef?: string; // booking code, when the caller knows it
+    invoice?: string; // merchantInvoiceNumber of the attempt
+    paymentId?: string; // bKash paymentID, when already known
+}
+
+const paymentIdOf = (body: unknown): string | undefined => {
+    if (!body || typeof body !== "object") return undefined;
+    const b = body as Record<string, unknown>;
+    return (typeof b.paymentId === "string" && b.paymentId) || (typeof b.paymentID === "string" && b.paymentID) || undefined;
+};
+
+/* ---------- MongoDB persistence (bkash_api_logs) ----------
+   Same gate as the file log (sandbox by default, BKASH_LOG=true to force). Only response and
+   error events are persisted — the request bodies carry the credentials. Fire-and-forget:
+   a failing write logs a warning and never touches the payment flow. */
+
+const pendingLogWrites: Promise<unknown>[] = [];
+
+/** Resolves after every fire-and-forget Mongo log write has settled (tests use this). */
+export function awaitBkashApiLogWrites(): Promise<PromiseSettledResult<unknown>[]> {
+    const all = Promise.allSettled(pendingLogWrites);
+    pendingLogWrites.length = 0;
+    return all;
+}
+
+async function persistBkashApiLog(e: BkashLogEvent, ctx: BkashCallCtx | undefined): Promise<void> {
+    try {
+        // Dynamic imports: no cycle at load time, and a DB-less process just skips persistence.
+        const [{ connectDb }, { BkashApiLogModel }] = await Promise.all([
+            import("@/server/db/connect"),
+            import("@/models"),
+        ]);
+        await connectDb();
+        await BkashApiLogModel.create({
+            id: randomUUID(),
+            correlationId: ctx?.correlationId ?? "unattributed",
+            operation: e.api,
+            provider: "BKASH",
+            event: e.event === "error" ? "error" : "response",
+            ok: e.event === "response" && typeof e.httpStatus === "number" && e.httpStatus >= 200 && e.httpStatus < 300,
+            httpStatus: e.httpStatus,
+            bookingRef: ctx?.bookingRef,
+            invoice: ctx?.invoice,
+            paymentId: ctx?.paymentId ?? paymentIdOf(e.body),
+            body: maskPayload(e.body),
+            message: e.message,
+            ts: new Date().toISOString(),
+        });
+    } catch (err) {
+        console.warn("[bkash] could not persist API log:", err instanceof Error ? err.message : err);
+    }
+}
+
+/** Fire-and-forget JSON-line append + Mongo persistence. Never throws; errors are visible in the server console. */
+export function logBkash(e: BkashLogEvent, baseUrl?: string, ctx?: BkashCallCtx): void {
     if (!loggingEnabled(baseUrl)) return;
     const line = JSON.stringify({
         ts: new Date().toISOString(),
         ...e,
+        correlationId: ctx?.correlationId,
+        bookingRef: ctx?.bookingRef,
+        invoice: ctx?.invoice,
+        paymentId: ctx?.paymentId ?? paymentIdOf(e.body),
         headers: e.headers ? (maskPayload(e.headers) as Record<string, string>) : undefined,
         body: e.body === undefined ? undefined : maskPayload(e.body),
     });
@@ -93,4 +155,9 @@ export function logBkash(e: BkashLogEvent, baseUrl?: string): void {
             console.warn(`[bkash] could not write QC log (${file}):`, err instanceof Error ? err.message : err);
         }
     })();
+
+    // Persistent copy for the Super-Admin export: responses and transport errors only.
+    if (e.event === "response" || e.event === "error") {
+        pendingLogWrites.push(persistBkashApiLog(e, ctx));
+    }
 }

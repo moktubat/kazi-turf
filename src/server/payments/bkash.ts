@@ -141,13 +141,16 @@ const g = globalThis as unknown as {
 };
 
 // Logs every request/response pair to logs/bkash-<date>.log for the bKash QC handover
-// (secrets are redacted before writing — see bkashLog.ts).
-import { logBkash } from "./bkashLog";
+// (secrets are redacted before writing — see bkashLog.ts). API RESPONSES (and transport
+// errors) are additionally persisted to the bkash_api_logs MongoDB collection, tagged with
+// the caller's correlation context, so the Super Admin can export one sandbox transaction's
+// grant → create → execute responses for the bKash team.
+import { logBkash, type BkashCallCtx } from "./bkashLog";
 
-async function post(url: string, body: unknown, headers: Record<string, string>, baseUrl?: string) {
+async function post(url: string, body: unknown, headers: Record<string, string>, baseUrl?: string, ctx?: BkashCallCtx) {
     const api = new URL(url).pathname;
     const startedAt = Date.now();
-    logBkash({ event: "request", api, headers, body }, baseUrl);
+    logBkash({ event: "request", api, headers, body }, baseUrl, ctx);
     try {
         const res = await fetch(url, {
             method: "POST",
@@ -157,10 +160,10 @@ async function post(url: string, body: unknown, headers: Record<string, string>,
             signal: AbortSignal.timeout(TIMEOUT_MS),
         });
         const json = (await res.json().catch(() => ({}))) as Record<string, unknown>;
-        logBkash({ event: "response", api, httpStatus: res.status, durationMs: Date.now() - startedAt, body: json }, baseUrl);
+        logBkash({ event: "response", api, httpStatus: res.status, durationMs: Date.now() - startedAt, body: json }, baseUrl, ctx);
         return { status: res.status, json };
     } catch (e) {
-        logBkash({ event: "error", api, durationMs: Date.now() - startedAt, message: e instanceof Error ? e.message : String(e) }, baseUrl);
+        logBkash({ event: "error", api, durationMs: Date.now() - startedAt, message: e instanceof Error ? e.message : String(e) }, baseUrl, ctx);
         throw e;
     }
 }
@@ -172,12 +175,13 @@ function apiError(json: Record<string, unknown>, fallback: string): string {
     return code ? `${msg} (${code})` : msg;
 }
 
-async function grantToken(c: Config): Promise<{ idToken: string; refreshToken?: string; ttlSec: number }> {
+async function grantToken(c: Config, ctx?: BkashCallCtx): Promise<{ idToken: string; refreshToken?: string; ttlSec: number }> {
     const { json } = await post(
         `${c.baseUrl}/tokenized-checkout/auth/grant-token`,
         { app_key: c.appKey, app_secret: c.appSecret },
         { username: c.username, password: c.password },
-        c.baseUrl
+        c.baseUrl,
+        ctx
     );
     const idToken = str(json.id_token);
     if (!idToken) throw new Error(`bKash grant-token failed: ${apiError(json, "no id_token in response")}`);
@@ -188,13 +192,14 @@ async function grantToken(c: Config): Promise<{ idToken: string; refreshToken?: 
 // 60-minute token (spec-recommended refresh window), never below a 60-second floor.
 const cacheExpiry = (ttlSec: number) => Date.now() + Math.max(60, ttlSec - REFRESH_MARGIN_SEC) * 1000;
 
-async function refreshToken(c: Config, refreshToken: string): Promise<string | null> {
+async function refreshToken(c: Config, refreshToken: string, ctx?: BkashCallCtx): Promise<string | null> {
     try {
         const { json } = await post(
             `${c.baseUrl}/tokenized-checkout/auth/refresh-token`,
             { app_key: c.appKey, app_secret: c.appSecret, refresh_token: refreshToken },
             { username: c.username, password: c.password },
-            c.baseUrl
+            c.baseUrl,
+            ctx
         );
         const idToken = str(json.id_token);
         if (!idToken) return null;
@@ -213,36 +218,36 @@ async function refreshToken(c: Config, refreshToken: string): Promise<string | n
 // One grant/refresh at a time across concurrent requests: every caller awaiting a token
 // joins the same in-flight promise, so bKash's refresh rate limit (max two calls/hour)
 // can never be tripped by parallel payments or callbacks. Cleared when it settles.
-async function obtain(c: Config, force: boolean): Promise<string> {
+async function obtain(c: Config, force: boolean, ctx?: BkashCallCtx): Promise<string> {
     const cached = g.__ktBkashToken;
     // Re-check after joining: another caller's refresh may already have landed.
     if (!force && cached && cached.expiresAt > Date.now()) return cached.idToken;
     // Expired (and not a forced re-grant): the spec prefers the Refresh Token API over a new grant.
     if (!force && cached?.refreshToken) {
-        const t = await refreshToken(c, cached.refreshToken);
+        const t = await refreshToken(c, cached.refreshToken, ctx);
         if (t) return t;
     }
 
-    const { idToken, refreshToken: rt, ttlSec } = await grantToken(c);
+    const { idToken, refreshToken: rt, ttlSec } = await grantToken(c, ctx);
     g.__ktBkashToken = { idToken, refreshToken: rt, expiresAt: cacheExpiry(ttlSec) };
     return idToken;
 }
 
-function token(c: Config, force = false): Promise<string> {
+function token(c: Config, force = false, ctx?: BkashCallCtx): Promise<string> {
     const cached = g.__ktBkashToken;
     if (!force && cached && cached.expiresAt > Date.now()) return Promise.resolve(cached.idToken);
     if (!g.__ktBkashTokenInflight) {
-        g.__ktBkashTokenInflight = obtain(c, force).finally(() => {
+        g.__ktBkashTokenInflight = obtain(c, force, ctx).finally(() => {
             g.__ktBkashTokenInflight = undefined;
         });
     }
     return g.__ktBkashTokenInflight;
 }
 
-async function authed(c: Config, path: string, body: unknown): Promise<Record<string, unknown>> {
+async function authed(c: Config, path: string, body: unknown, ctx?: BkashCallCtx): Promise<Record<string, unknown>> {
     for (let attempt = 0; attempt < 2; attempt++) {
-        const t = await token(c, attempt === 1); // second try forces a fresh grant
-        const r = await post(`${c.baseUrl}${path}`, body, { Authorization: t, "X-App-Key": c.appKey }, c.baseUrl);
+        const t = await token(c, attempt === 1, ctx); // second try forces a fresh grant
+        const r = await post(`${c.baseUrl}${path}`, body, { Authorization: t, "X-App-Key": c.appKey }, c.baseUrl, ctx);
         if (r.status !== 401 && r.status !== 403) return r.json;
     }
     throw new Error("bKash rejected the access token");
@@ -279,13 +284,14 @@ function assertBkashUrl(raw: string) {
     if (!ok) throw new Error("bKash returned an unexpected checkout host");
 }
 
-/** Create a payment (mode 0011 checkout, intent "sale") and return the hosted bkashURL to redirect to. */
+/** Create a payment (mode 0011 checkout, intent "sale") and return the hosted bkashURL to redirect to.
+ *  `ctx` (optional) tags the grant/create API logs with the payment attempt's correlation id. */
 export async function bkashCreate(p: {
     amount: number;
     invoice: string;
     payerReference: string;
     callbackURL: string;
-}): Promise<{ paymentId: string; redirectUrl: string }> {
+}, ctx?: BkashCallCtx): Promise<{ paymentId: string; redirectUrl: string }> {
     const c = need();
     const json = await authed(c, "/tokenized-checkout/payment/create", {
         payerReference: p.payerReference,
@@ -294,7 +300,7 @@ export async function bkashCreate(p: {
         currency: "BDT",
         intent: "sale",
         merchantInvoiceNumber: p.invoice,
-    });
+    }, { ...ctx, invoice: ctx?.invoice ?? p.invoice });
 
     const paymentId = str(json.paymentId) ?? str(json.paymentID);
     const url = str(json.bkashURL);
@@ -305,14 +311,14 @@ export async function bkashCreate(p: {
     return { paymentId, redirectUrl: url };
 }
 
-export async function bkashExecute(paymentId: string): Promise<RemotePayment> {
+export async function bkashExecute(paymentId: string, ctx?: BkashCallCtx): Promise<RemotePayment> {
     const c = need();
-    return parse(await authed(c, "/tokenized-checkout/payment/execute", { paymentId }));
+    return parse(await authed(c, "/tokenized-checkout/payment/execute", { paymentId }, { ...ctx, paymentId: ctx?.paymentId ?? paymentId }));
 }
 
-export async function bkashQuery(paymentId: string): Promise<RemotePayment> {
+export async function bkashQuery(paymentId: string, ctx?: BkashCallCtx): Promise<RemotePayment> {
     const c = need();
-    return parse(await authed(c, "/tokenized-checkout/query/payment", { paymentId }));
+    return parse(await authed(c, "/tokenized-checkout/query/payment", { paymentId }, { ...ctx, paymentId: ctx?.paymentId ?? paymentId }));
 }
 
 /* ---------- Refund APIs (V2 supports up to 10 partial refunds per trxID within 60 days) ----------
