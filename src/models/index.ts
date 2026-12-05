@@ -152,6 +152,57 @@ payment.index({ provider: 1, status: 1, createdAt: 1 });
 // status + verifiedAt without a provider prefix: without this they scanned every payment.
 payment.index({ status: 1, verifiedAt: 1 });
 
+// Refund audit trail. Refunds are executed MANUALLY by the venue; a bKash API refund happens
+// only when a Super Admin explicitly triggers it (no automatic refunds anywhere). The record
+// freezes the facts needed for the audit: the original slots, when the customer asked, the
+// amounts, the rule the admin applied, the decision, and how the money actually moved.
+const refundRecord = new Schema(
+    {
+        id,
+        bookingId: { type: String, required: true, index: true },
+        bookingCode: { type: String, required: true, index: true },
+        branchId: String,
+        // Frozen snapshot of what the refund is against (our Payment row + bKash references).
+        paymentId: String,
+        providerPaymentId: String, // bKash paymentID
+        providerTrxId: String, // bKash original trxID (required by the refund API)
+        // Original slot start times of the booking (UTC ISO), copied at review time.
+        slotTimes: [String],
+        // When the refund request arrived (the customer's CANCEL change request, else the cancellation).
+        requestedAt: String,
+        requestedReason: String, // customer's words, if any
+        collectedAmount: Number, // bKash advance actually received (SUCCESS payments)
+        // Amount derived from the OWNER-APPROVED policy (src/lib/refund-policy.ts): 100% at
+        // 48+ hours, 50% at 24–48 hours, 0% under 24 hours / no-show, 100% when the venue
+        // cancels. Null only when the frozen facts cannot be interpreted — then an admin
+        // decides manually and records the rule they applied.
+        calculatedAmount: { type: Number, default: null },
+        // The full calculation context (percent, tier, rule, base, slot start, hours before
+        // slot) so any amount can be explained later without recomputing it.
+        calculation: Schema.Types.Mixed,
+        appliedRule: String, // the rule the admin applied to reach the approved amount
+        decision: { type: String, enum: ["PENDING", "APPROVED", "REJECTED"], default: "PENDING", index: true },
+        decisionNote: String, // admin's reason for the decision
+        decidedBy: String,
+        decidedAt: String,
+        approvedAmount: Number,
+        // How the money actually moved: MANUAL (cash/bank/panel — always an option) or BKASH_API
+        // (only after an explicit Super-Admin trigger; the request/response are stored below).
+        method: { type: String, enum: ["MANUAL", "BKASH_API"] },
+        refundedAt: String, // actual refund date/time
+        reference: String, // manual receipt/reference or the bKash refundTrxId
+        status: { type: String, enum: ["PENDING", "APPROVED", "REJECTED", "PROCESSING", "COMPLETED", "FAILED"], required: true },
+        // The real bKash refund API exchange, stored for audit (tokens never appear here — the
+        // token lives in headers only, and headers are never persisted).
+        bkashRequest: Schema.Types.Mixed,
+        bkashResponse: Schema.Types.Mixed,
+        lastError: String, // last failure, when a bKash refund attempt did not go through
+        createdAt: String, // when the review was opened
+    },
+    opts
+);
+refundRecord.index({ bookingCode: 1, decision: 1 });
+
 const checkIn = new Schema(
     {
         id,
@@ -283,6 +334,7 @@ export const SessionModel = reg("Session", session);
 export const BookingModel = reg("Booking", booking);
 export const SlotClaimModel = reg("SlotClaim", slotClaim);
 export const PaymentModel = reg("Payment", payment);
+export const RefundRecordModel = reg("RefundRecord", refundRecord);
 export const CheckInModel = reg("CheckIn", checkIn);
 export const AuditLogModel = reg("AuditLog", auditLog);
 export const InquiryModel = reg("Inquiry", inquiry);

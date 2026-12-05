@@ -8,9 +8,36 @@ import { restoreHoldExpiry } from "@/server/claims";
 import { tx } from "@/server/db/connect";
 import { AppError } from "@/server/http";
 import type { Payment } from "@/types/ops";
-import { bkashConfigured, bkashCreate } from "./bkash";
+import { bkashConfigProblem, bkashConfigured, bkashCreate } from "./bkash";
 
 const PAYABLE = ["NOT_STARTED", "FAILED", "CANCELLED"];
+
+/**
+ * The bKash callback URL is AUTH_URL + /api/payments/bkash/callback, and the CUSTOMER'S
+ * browser must be able to reach it. In production that means a public https origin —
+ * never localhost or a private address (bKash's page redirects the customer there, so a
+ * bad AUTH_URL breaks every payment and can leak a dev origin into a live checkout).
+ * Fails fast with a name-only server-side error; the customer sees the generic message.
+ * Non-production (dev/test) still allows http://localhost:3000.
+ */
+export function assertPublicCallbackBase(base: string | undefined, production: boolean): string {
+    if (!base) throw new Error("AUTH_URL is not set — it builds the bKash callback URL");
+    let u: URL;
+    try {
+        u = new URL(base);
+    } catch {
+        throw new Error("AUTH_URL is not a valid URL — it builds the bKash callback URL");
+    }
+    if (u.protocol !== "https:") {
+        if (production) throw new Error("AUTH_URL must start with https:// in production — bKash redirects the customer's browser to it");
+        console.warn("[bkash] AUTH_URL is not https — fine for local sandbox testing only");
+    }
+    if (/^(localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\]|10\.|172\.(1[6-9]|2\d|3[01])\.|192\.168\.)/i.test(u.hostname)) {
+        if (production) throw new Error("AUTH_URL must be the public site origin (e.g. https://kazisports.com) — localhost/private addresses cannot receive the bKash callback");
+        console.warn("[bkash] AUTH_URL points to a local address — fine for local sandbox testing only");
+    }
+    return base.replace(/\/+$/, "");
+}
 
 /**
  * How long the claims stay held once checkout starts: settle.ts abandons a payment after
@@ -24,15 +51,23 @@ export async function startBkashPayment(
     now: Date = new Date()
 ): Promise<{ redirectUrl: string }> {
     if (!bkashConfigured()) {
+        // Name-only reason in the server log; the customer gets the generic message.
+        console.error(`[bkash] online payment is not configured correctly (${bkashConfigProblem()})`);
         throw new AppError(
             "PAYMENT_UNAVAILABLE",
             "Online payment is not available yet. Please contact the venue.",
             503
         );
     }
-    const base = process.env.AUTH_URL?.replace(/\/+$/, "");
-    if (!base) {
-        throw new AppError("PAYMENT_UNAVAILABLE", "Online payment is not available yet.", 503);
+
+    let base: string;
+    try {
+        base = assertPublicCallbackBase(process.env.AUTH_URL?.trim(), process.env.NODE_ENV === "production");
+    } catch (e) {
+        // A bad AUTH_URL breaks every payment (bKash redirects the customer there): fail
+        // fast and loud for the operator, generically for the customer.
+        console.error("[bkash]", e instanceof Error ? e.message : "invalid AUTH_URL");
+        throw new AppError("PAYMENT_UNAVAILABLE", "Online payment is not available yet. Please contact the venue.", 503);
     }
 
     const b = await settle(await findOwned(code, user), now);

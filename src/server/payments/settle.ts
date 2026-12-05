@@ -254,9 +254,22 @@ async function applyCompleted(p: Payment, r: RemotePayment, now: Date): Promise<
             if (!revivable) throw new AppError("SLOT_UNAVAILABLE", "Booking is no longer open.", 409);
 
             await confirmClaims(cur, now, s);
+            // Same convention as the counter paths (admin/operations.ts cashIn and the counter
+            // charge/adjustment helpers, admin/walkin.ts): PAID when the advance covers the
+            // whole total (a 100% advance — night slots default to 100% — leaves nothing to
+            // pay), PARTIALLY_PAID with the frozen balance otherwise. Hardcoding PARTIALLY_PAID
+            // here left fully-paid bookings looking like they still owed money (KT-UNRV7X:
+            // total = advance = ৳200, balance ৳0, yet "partially paid").
+            const paidInFull = p.amount > 0 && cur.total <= p.amount;
             await BookingModel.updateOne(
                 { id: b.id },
-                { $set: { bookingStatus: "CONFIRMED", paymentStatus: "PARTIALLY_PAID" } },
+                {
+                    $set: {
+                        bookingStatus: "CONFIRMED",
+                        paymentStatus: paidInFull ? "PAID" : "PARTIALLY_PAID",
+                        ...(paidInFull ? { balanceAmount: 0 } : {}),
+                    },
+                },
                 { session: s }
             );
             await logAudit(
@@ -271,7 +284,12 @@ async function applyCompleted(p: Payment, r: RemotePayment, now: Date): Promise<
                 { session: s }
             );
 
-            confirmedBooking = { ...cur, bookingStatus: "CONFIRMED", paymentStatus: "PARTIALLY_PAID" } as typeof b;
+            confirmedBooking = {
+                ...cur,
+                bookingStatus: "CONFIRMED",
+                paymentStatus: paidInFull ? "PAID" : "PARTIALLY_PAID",
+                balanceAmount: paidInFull ? 0 : cur.balanceAmount,
+            } as typeof b;
         });
     } catch (e) {
         if (!(e instanceof AppError) || e.code !== "SLOT_UNAVAILABLE") throw e;

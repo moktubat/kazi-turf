@@ -21,6 +21,7 @@ import { startBkashPayment } from "@/server/payments/start";
 import type { Booking } from "@/types/booking";
 import type { Payment } from "@/types/ops";
 import { resetDb, startDb, stopDb } from "./helpers";
+import { cancelBooking } from "@/server/admin/operations";
 import { todayDhaka } from "@/lib/time.server";
 
 const user: ServerUser = {
@@ -84,6 +85,8 @@ describe("bKash advance", () => {
         const b = await getBooking(code);
         expect(b.bookingStatus).toBe("CONFIRMED");
         expect(b.paymentStatus).toBe("PARTIALLY_PAID");
+        expect(b.balanceAmount).toBe(before.total - before.advanceAmount); // 30% advance: balance remains
+        expect(b.balanceAmount).toBeGreaterThan(0);
         expect((await getPayment(payment.id)).status).toBe("SUCCESS");
 
         const claims = await SlotClaimModel.find({}).lean<SlotClaim[]>();
@@ -192,5 +195,59 @@ describe("bKash advance", () => {
         expect(results.filter((r) => r.status === "rejected")).toHaveLength(1);
         expect(await PaymentModel.countDocuments({})).toBe(1);
         expect(bkashCreate).toHaveBeenCalledTimes(1);
+    });
+});
+
+// Night slots (00:00–06:00 Dhaka) default to a 100% advance (nightAdvancePercent: 100), so
+// the advance can legitimately equal the whole total — settlement used to hardcode
+// PARTIALLY_PAID, leaving such bookings (KT-UNRV7X: total = advance = ৳200, balance ৳0)
+// "partially paid" with nothing left to pay.
+describe("fully-paid advance (100% night advance)", () => {
+    async function setupFullAdvance() {
+        const dto = await createBooking(user, { pitchId: "bogura-b", cellStarts: [await cell()], phone: "01711111111" });
+        // The quote computes a 100% advance for night slots; emulate that outcome on the
+        // normal noon booking so the settlement path under test is the real one.
+        await BookingModel.updateOne({ bookingCode: dto.code }, { $set: { advanceAmount: dto.total, balanceAmount: 0 } });
+        await startBkashPayment(user, dto.code);
+        const payment = plain<Payment>(await PaymentModel.findOne({}).lean());
+        expect(payment.amount).toBe(dto.total);
+        return { code: dto.code, payment };
+    }
+
+    it("confirms as PAID with a ৳0 balance when the advance covers the total", async () => {
+        const { code, payment } = await setupFullAdvance();
+        vi.mocked(bkashExecute).mockResolvedValue(done(payment));
+
+        expect(await settlePayment(payment.id, "success")).toBe("CONFIRMED");
+
+        const b = await getBooking(code);
+        expect(b.bookingStatus).toBe("CONFIRMED");
+        expect(b.paymentStatus).toBe("PAID");
+        expect(b.balanceAmount).toBe(0);
+        expect((await getPayment(payment.id)).status).toBe("SUCCESS");
+    });
+
+    it("a partial advance still confirms as PARTIALLY_PAID with the balance due", async () => {
+        const { code, payment } = await setup(); // noon slot: 30% advance
+        vi.mocked(bkashExecute).mockResolvedValue(done(payment));
+
+        expect(await settlePayment(payment.id, "success")).toBe("CONFIRMED");
+
+        const b = await getBooking(code);
+        expect(b.paymentStatus).toBe("PARTIALLY_PAID");
+        expect(b.balanceAmount).toBe(b.total - b.advanceAmount);
+    });
+
+    it("a fully-paid booking stays refundable: staff cancellation goes to REFUND_PENDING", async () => {
+        const { code, payment } = await setupFullAdvance();
+        vi.mocked(bkashExecute).mockResolvedValue(done(payment));
+        expect(await settlePayment(payment.id, "success")).toBe("CONFIRMED");
+
+        const admin: ServerUser = { ...user, id: "u-admin", role: "SUPER_ADMIN", branchIds: ["bogura"] };
+        await cancelBooking(admin, code, "customer asked to cancel");
+
+        const b = await getBooking(code);
+        expect(b.bookingStatus).toBe("CANCELLED");
+        expect(b.paymentStatus).toBe("REFUND_PENDING"); // the ৳200 is never silently kept
     });
 });

@@ -1,14 +1,16 @@
 // DRAFT legal text. Must be reviewed by the owner or a legal adviser before launch [CONFIRM].
-// Set legalStatus.reviewed = true only after that review. Values that need an owner decision
-// live in refundConfig so the page never shows invented numbers.
+// Set legalStatus.reviewed = true only after that review.
 //
-// Every statement below describes how the booking system actually works (holds, advance,
-// verification, cancellation requests, refunds recorded by the venue, what data is stored and
-// for how long). Refund amounts, method and timing come ONLY from the owner's saved policy.
+// The cancellation/refund AMOUNTS are OWNER-APPROVED (2026-12-04) and come from
+// src/lib/refund-policy.ts — the same module the backend refund calculation uses, so the
+// percentages on this page are always the ones actually applied to money. What still needs
+// an owner decision: the refund METHOD and any processing-time promise, so those stay
+// accurate and generic (no timeline is claimed that has not been approved).
 import { venue } from "@/data/branches";
 import { houseRules } from "@/data/home";
 import { policies, site } from "@/data/site";
 import { sportAdvanceLines } from "@/lib/advance";
+import { APPROVED_REFUND_TIERS, REFUND_NO_SHOW_LINE, REFUND_VENUE_CANCEL_LINE } from "@/lib/refund-policy";
 import { shared } from "@/lib/shared";
 
 export type LegalTab = "terms" | "privacy" | "refund";
@@ -38,9 +40,12 @@ export interface RefundConfig {
     exceptions: string[];
 }
 
-// [CONFIRM] Every value is an owner decision. Edited in Admin > Setup > Policies.
+// [CONFIRM] The refund METHOD and TIMING are owner decisions, edited in Admin > Setup >
+// Policies. The tiers are seeded from the OWNER-APPROVED policy so the page shows the same
+// percentages the backend applies; if an admin saved custom tier text, their saved values
+// are shown instead and must be updated in Policies to stay in step with the policy.
 export const refundConfig = shared<RefundConfig>("refundConfig", {
-    tiers: [],
+    tiers: APPROVED_REFUND_TIERS,
     method: null,
     timing: null,
     exceptions: [],
@@ -251,12 +256,12 @@ function refundDoc(r: RefundView): LegalDoc {
                 ],
             },
             ...(rules && r.tiers.length > 0
-                ? [{ heading: "Cancellation and refund amounts", bullets: r.tiers.map((t) => `${t.when}: ${t.outcome}`) }]
+                ? [{ heading: "Cancellation and refund amounts", bullets: [...r.tiers.map((t) => `${t.when}: ${t.outcome}`), REFUND_NO_SHOW_LINE] }]
                 : [{ heading: "Cancellation and refund amounts", paragraphs: [rules ? "Our team confirms what applies when you send a cancellation request." : REFUND_RULES_PENDING] }]),
             {
                 heading: "If we cancel your booking",
                 paragraphs: [
-                    "If we have to cancel a booking you have paid for, the money you paid is marked for refund and our team contacts you to arrange it.",
+                    `${REFUND_VENUE_CANCEL_LINE} The money you paid is marked for refund and our team contacts you to arrange it.`,
                 ],
             },
             {

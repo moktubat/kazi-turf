@@ -148,6 +148,37 @@ export const cancelSchema = z.object({
 
 export const refundSchema = z.object({ note: z.string().trim().max(200).optional() });
 
+// Refund review workflow (audit trail). Refunds stay manual unless a Super Admin explicitly
+// triggers the bKash Refund API on an approved review. The eligible amount comes from the
+// owner-approved policy (src/lib/refund-policy.ts); the admin approves that amount with the
+// rule that produced it. ৳0 is valid only when the policy itself calculated ৳0 — the server
+// enforces that against the record's calculatedAmount (see decideRefund).
+export const refundDecisionSchema = z
+    .object({
+        recordId: z.string().min(8).max(80),
+        decision: z.enum(["APPROVED", "REJECTED"]),
+        approvedAmount: z.number().min(0).max(1_000_000).optional(),
+        appliedRule: z.string().trim().max(300).optional(),
+        note: z.string().trim().max(300).optional(),
+    })
+    .refine((v) => v.decision === "REJECTED" || (typeof v.approvedAmount === "number" && v.approvedAmount >= 0), {
+        message: "An approved refund needs an amount",
+    })
+    .refine((v) => v.decision === "REJECTED" || !!v.appliedRule?.trim(), {
+        message: "Record the refund rule that was applied",
+    });
+
+export const refundExecuteSchema = z
+    .object({
+        action: z.enum(["MANUAL", "BKASH_API", "BKASH_STATUS"]),
+        recordId: z.string().min(8).max(80),
+        reference: z.string().trim().min(3).max(100).optional(), // MANUAL: receipt/reference number
+        reason: z.string().trim().min(3).max(200).optional(), // BKASH_API: refund reason sent to bKash
+        note: z.string().trim().max(300).optional(),
+    })
+    .refine((v) => v.action !== "MANUAL" || !!v.reference?.trim(), { message: "A manual refund needs a reference" })
+    .refine((v) => v.action !== "BKASH_API" || !!v.reason?.trim(), { message: "bKash requires a refund reason" });
+
 // Block one cell for MAINTENANCE (repair) or HELD (manual hold — walk-ins who
 // pay at the venue, friends & family). Unblock deletes either kind.
 export const blockSchema = z

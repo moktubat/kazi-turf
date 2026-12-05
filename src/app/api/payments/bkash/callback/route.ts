@@ -5,6 +5,7 @@ import { BookingModel, PaymentModel } from "@/models";
 import { connectDb } from "@/server/db/connect";
 import { clientIp, redirectTo } from "@/server/http";
 import { settlePayment, type Hint } from "@/server/payments/settle";
+import { logBkash } from "@/server/payments/bkashLog";
 import { rateLimitAsync } from "@/server/security/rateLimit";
 
 // Relative redirect (see redirectTo): req.nextUrl can carry the server's listen address.
@@ -31,6 +32,12 @@ export async function GET(req: NextRequest) {
         // Only bKash's three known values change behaviour. Anything else is treated as "just check".
         const status = sp.get("status");
         const hint: Hint = status === "success" ? "success" : status === "cancel" ? "cancel" : status === "failure" ? "failure" : "reconcile";
+
+        // Part of the QC log: shows bKash actually redirected the customer back to us.
+        logBkash(
+            { event: "callback", api: "callback", body: { paymentID: paymentId, status: status ?? null, signature: sp.get("signature") } },
+            process.env.BKASH_BASE_URL
+        );
 
         await settlePayment(p.id, hint); // duplicate callbacks return the recorded result
 

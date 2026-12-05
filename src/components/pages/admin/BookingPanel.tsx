@@ -13,6 +13,7 @@ import { hasVerifiedPayment, printReceipt } from "@/lib/printReceipt";
 import type { Role } from "@/types";
 import type { AdminBookingDto, AuditEntryDto } from "@/types/admin";
 import { CancelForm, CheckOutForm, ChargeForm, CheckInForm, CollectForm, DiscountForm, NoteForm, RefundForm, UndoCheckInForm, UndoCheckOutForm } from "./ActionForms";
+import { RefundReview } from "./RefundReview";
 
 type Mode = null | "checkin" | "checkout" | "undocheckout" | "collect" | "cancel" | "refund" | "discount" | "charge" | "note" | "undo";
 type State =
@@ -52,6 +53,7 @@ function Line({
 
 export function BookingPanel({
     code,
+    role,
     onChanged,
 }: {
     code: string;
@@ -262,6 +264,12 @@ export function BookingPanel({
 
             {b.cancelReason && (
                 <p className="rounded-xl bg-booked-soft p-3 text-sm font-medium text-booked">Cancelled: {b.cancelReason}</p>
+            )}
+
+            {/* Super-Admin refund review: policy calculation, decision and execution audit.
+                Shown whenever refund money is (or was) in play on this booking. */}
+            {(role === "SUPER_ADMIN" && (b.paymentStatus === "REFUND_PENDING" || b.paymentStatus === "REFUNDED")) && (
+                <RefundReview code={b.code} paymentStatus={b.paymentStatus} onChanged={onChanged} />
             )}
 
             {notice && (
