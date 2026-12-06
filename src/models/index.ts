@@ -166,6 +166,10 @@ const refundRecord = new Schema(
         paymentId: String,
         providerPaymentId: String, // bKash paymentID
         providerTrxId: String, // bKash original trxID (required by the refund API)
+        // Every successful payment on the booking, frozen when the review opened: the bKash
+        // Refund API is always called against ONE original transaction, so a booking with
+        // several successful payments needs the whole picture (see RefundPaymentSnapshot).
+        payments: Schema.Types.Mixed,
         // Original slot start times of the booking (UTC ISO), copied at review time.
         slotTimes: [String],
         // When the refund request arrived (the customer's CANCEL change request, else the cancellation).
@@ -202,6 +206,19 @@ const refundRecord = new Schema(
     opts
 );
 refundRecord.index({ bookingCode: 1, decision: 1 });
+// At most ONE open review (PENDING / APPROVED / PROCESSING) per booking, enforced by the
+// database so two Super Admins opening a review together cannot create two records (the
+// app-level pre-check alone is check-then-insert). Completed / rejected reviews do not
+// block later history: the partial filter only covers the open statuses. Created by the
+// regular startup createIndexes() like every other index here — no data migration needed.
+refundRecord.index(
+    { bookingCode: 1 },
+    {
+        unique: true,
+        name: "one_open_refund_review_per_booking",
+        partialFilterExpression: { status: { $in: ["PENDING", "APPROVED", "PROCESSING"] } },
+    }
+);
 
 const checkIn = new Schema(
     {

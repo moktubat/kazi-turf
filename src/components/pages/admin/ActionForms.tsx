@@ -286,26 +286,6 @@ export function CancelForm({ b, busy, onSubmit, onBack }: FormProps) {
     );
 }
 
-export function RefundForm({ busy, onSubmit, onBack }: FormProps) {
-    const [note, setNote] = useState("");
-    return (
-        <form
-            onSubmit={(e) => {
-                e.preventDefault();
-                onSubmit({ note: note.trim() || undefined });
-            }}
-            className="space-y-4"
-            aria-label="Record refund"
-        >
-            <p className="rounded-xl bg-mint p-3 text-sm">
-                Record that the refund was completed. Do this only after the money has actually been returned.
-            </p>
-            <Input label="Note (optional)" value={note} onChange={(e) => setNote(e.target.value)} maxLength={200} hint="For example the refund method or reference." />
-            <Actions busy={busy} label="Mark as refunded" onBack={onBack} />
-        </form>
-    );
-}
-
 /** Quick reasons for the audit trail when undoing a check-in. */
 const UNDO_CHECKIN_PICKS = ["Added by mistake", "Wrong booking", "Fixing a note or discount"] as const;
 

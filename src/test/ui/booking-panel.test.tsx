@@ -13,7 +13,7 @@ const { BookingPanel } = await import("@/components/pages/admin/BookingPanel");
 
 const can = (over: Partial<AdminBookingDto["can"]> = {}): AdminBookingDto["can"] => ({
     checkIn: false, overrideCheckIn: false, collectBalance: false, checkOut: false, undoCheckOut: false, cancel: false,
-    refund: false, handleRequest: false, editDiscount: false, editCharge: false, editNote: false, undoCheckIn: false, ...over,
+    handleRequest: false, editDiscount: false, editCharge: false, editNote: false, undoCheckIn: false, ...over,
 });
 
 const booking = (over: Partial<AdminBookingDto>): AdminBookingDto =>

@@ -10,7 +10,8 @@ import { addDays, dhakaToUtc } from "@/lib/time";
 import { todayDhaka } from "@/lib/time.server";
 import { UserModel } from "@/models";
 import { getBoard } from "@/server/admin/board";
-import { cancelBooking, checkIn, collectBalance, recordRefund, setBlock } from "@/server/admin/operations";
+import { cancelBooking, checkIn, collectBalance, setBlock } from "@/server/admin/operations";
+import { openRefundReview } from "@/server/admin/refunds";
 import {
     createAdjustment, createPitch, createRate, createStaff, deleteAdjustment, deleteRate, getPolicyForm, getSetupData,
     updateBranch, updatePitch, updatePolicies, updateRate,
@@ -128,9 +129,9 @@ describe("Staff Desk writes (any Staff of the venue)", () => {
             await checkIn(u, wi2.code, { identity: { method: "NAME" }, collectBalance: false, overrideReason: "Testing early arrival" });
             const wi3 = await createWalkIn(u, { pitchId: PITCH, cellStarts: [at(10.5 + i * 4.5)], phone: "01733334444", name: "Karim", cashReceived: 1000 });
             await cancelBooking(u, wi3.code, "Customer called to cancel");
-            // Refunds stay Super Admin only.
-            if (u.role === "SUPER_ADMIN") await recordRefund(u, wi3.code, undefined);
-            else await expect(recordRefund(u, wi3.code, undefined)).rejects.toMatchObject({ code: "FORBIDDEN" });
+            // Refunds (opening the refund review) stay Super Admin only.
+            if (u.role === "SUPER_ADMIN") await openRefundReview(u, wi3.code);
+            else await expect(openRefundReview(u, wi3.code)).rejects.toMatchObject({ code: "FORBIDDEN" });
 
             await setBlock(u, { pitchId: PITCH, cellStart: at(22.5), block: true, kind: "HELD", reason: "Friends" });
             await setBlock(u, { pitchId: PITCH, cellStart: at(22.5), block: false, kind: "HELD" });

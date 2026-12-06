@@ -22,7 +22,7 @@ import { AppError } from "@/server/http";
 import type { AdminBookingDto } from "@/types/admin";
 import type { Booking } from "@/types/booking";
 import type { Payment } from "@/types/ops";
-import { assertSuperAdmin, findBookingForStaff } from "./access";
+import { findBookingForStaff } from "./access";
 import { canCheckOut, canCollectBalance, checkInState, mayReverseCash, toAdminDto } from "./dto";
 
 const fresh = async (b: Booking) => (await findBookingById(b.id)) ?? b;
@@ -659,25 +659,10 @@ export async function cancelBooking(user: ServerUser, code: string, reason: stri
     return toAdminDto(await fresh(b), user, now);
 }
 
-export async function recordRefund(user: ServerUser, code: string, note: string | undefined, now: Date = new Date()): Promise<AdminBookingDto> {
-    assertSuperAdmin(user);
-    const b = await findBookingForStaff(user, code);
-
-    await tx(async (s) => {
-        const r = await BookingModel.updateOne(
-            { id: b.id, paymentStatus: "REFUND_PENDING" },
-            { $set: { paymentStatus: "REFUNDED" } },
-            { session: s }
-        );
-        if (r.modifiedCount === 0) throw new AppError("NOT_REFUNDABLE", "There is no pending refund on this booking.", 409);
-        await logAudit(
-            user,
-            { action: "REFUND_RECORDED", entityType: "BOOKING", entityId: b.bookingCode, branchId: b.branchId, meta: { note: note ?? null } },
-            { session: s }
-        );
-    });
-    return toAdminDto(await fresh(b), user, now);
-}
+// The legacy recordRefund() (mark REFUND_PENDING → REFUNDED with only a note) was retired:
+// it could settle a booking without any refund record, amount, reference or bKash
+// verification, bypassing the refund review workflow. Refund decisions and execution now
+// live exclusively in src/server/admin/refunds.ts (RefundRecord audit trail).
 
 export async function handleChangeRequest(user: ServerUser, code: string, now: Date = new Date()): Promise<AdminBookingDto> {
     const b = await findBookingForStaff(user, code);

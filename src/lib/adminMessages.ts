@@ -7,14 +7,14 @@ export function countLabel(shown: number, total: number, page: number, pages: nu
     return `Showing ${shown} of ${total} ${noun} · Page ${page} of ${pages}`;
 }
 
-/** Booking actions in the booking drawer (the last part of /api/admin/bookings/[code]/…). */
+/** Booking actions in the booking drawer (the last part of /api/admin/bookings/[code]/…).
+ *  Refunds are NOT here: they live only in the Super-Admin refund review workflow. */
 export type BookingAction =
     | "check-in"
     | "check-out"
     | "undo-check-out"
     | "collect-balance"
     | "cancel"
-    | "refund"
     | "request"
     | "discount"
     | "charge"
@@ -34,8 +34,6 @@ export function actionSuccessMessage(action: BookingAction): string {
             return "Balance collected.";
         case "cancel":
             return "Booking cancelled.";
-        case "refund":
-            return "Refund recorded.";
         case "request":
             return "Request marked as handled.";
         case "discount":

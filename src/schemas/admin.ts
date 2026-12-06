@@ -146,8 +146,6 @@ export const cancelSchema = z.object({
     reason: z.string().trim().min(5, "Add a short reason (5+ characters)").max(200, "Keep it under 200 characters"),
 });
 
-export const refundSchema = z.object({ note: z.string().trim().max(200).optional() });
-
 // Refund review workflow (audit trail). Refunds stay manual unless a Super Admin explicitly
 // triggers the bKash Refund API on an approved review. The eligible amount comes from the
 // owner-approved policy (src/lib/refund-policy.ts); the admin approves that amount with the

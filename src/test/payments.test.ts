@@ -73,6 +73,22 @@ beforeEach(async () => {
 });
 
 describe("bKash advance", () => {
+    it("a ৳1 advance passes the bKash minimum (bkash.com: minimum payment is ৳1)", async () => {
+        const dto = await createBooking(user, { pitchId: "bogura-b", cellStarts: [await cell()], phone: "01711111111" });
+        const b = await getBooking(dto.code);
+        // Simulate the ৳400 − ৳399 = ৳1 slot: the whole price is paid online.
+        await BookingModel.updateOne({ bookingCode: dto.code }, { $set: { advanceAmount: 1, balanceAmount: b.total - 1 } });
+
+        await startBkashPayment(user, dto.code);
+        const payment = plain<Payment>(await PaymentModel.findOne({ bookingId: b.id }).lean());
+        expect(payment.amount).toBe(1);
+        expect(vi.mocked(bkashCreate).mock.calls[0][0].amount).toBe(1);
+
+        vi.mocked(bkashExecute).mockResolvedValue(done(payment));
+        expect(await settlePayment(payment.id, "success")).toBe("CONFIRMED");
+        expect(await getBooking(dto.code)).toMatchObject({ bookingStatus: "CONFIRMED", balanceAmount: b.total - 1 });
+    });
+
     it("confirms only after bKash verifies the payment", async () => {
         const { code, payment } = await setup();
         const before = await getBooking(code);

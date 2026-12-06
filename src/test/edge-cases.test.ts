@@ -8,6 +8,8 @@ vi.mock("@/server/payments/bkash", () => ({
     bkashCreate: vi.fn(),
     bkashExecute: vi.fn(),
     bkashQuery: vi.fn(),
+    bkashRefund: vi.fn(),
+    bkashRefundStatus: vi.fn(),
 }));
 vi.mock("next/cache", () => ({ revalidatePath: () => undefined, revalidateTag: () => undefined }));
 
@@ -15,8 +17,9 @@ import { pricingRules } from "@/data/pricing";
 import { policies } from "@/data/site";
 import { addDays, dhakaToUtc } from "@/lib/time";
 import { todayDhaka } from "@/lib/time.server";
-import { AuditLogModel, BookingModel, PaymentModel, SlotClaimModel } from "@/models";
-import { cancelBooking, recordRefund } from "@/server/admin/operations";
+import { AuditLogModel, BookingModel, PaymentModel, RefundRecordModel, SlotClaimModel } from "@/models";
+import { cancelBooking } from "@/server/admin/operations";
+import { openRefundReview } from "@/server/admin/refunds";
 import type { ServerUser } from "@/server/auth/session";
 import { createBooking, releaseHold } from "@/server/bookings";
 import { plain, plainAll } from "@/server/db/util";
@@ -159,7 +162,7 @@ describe("races between payment, cancellation and refund", () => {
         }
     });
 
-    it("cancelling a paid booking makes the refund pending; two Super Admins recording it at once record it once", async () => {
+    it("cancelling a paid booking makes the refund pending; two Super Admins opening the review at once open exactly one — and no path settles it without the review workflow", async () => {
         const dto = await book(alice, [at(12)]);
         await startBkashPayment(alice, dto.code);
         const p = await lastPayment((await bookingOf(dto.code)).id);
@@ -173,11 +176,19 @@ describe("races between payment, cancellation and refund", () => {
         expect(cancels.filter((r) => r.status === "fulfilled")).toHaveLength(1);
         expect(await bookingOf(dto.code)).toMatchObject({ bookingStatus: "CANCELLED", paymentStatus: "REFUND_PENDING" });
 
-        const refunds = await Promise.allSettled([recordRefund(admin, dto.code, "bKash refund"), recordRefund(admin, dto.code, "bKash refund")]);
-        expect(refunds.filter((r) => r.status === "fulfilled")).toHaveLength(1);
-        expect((await bookingOf(dto.code)).paymentStatus).toBe("REFUNDED");
+        // The legacy "record refund" route was retired: a booking is settled ONLY through
+        // the refund review workflow. Two admins opening the review together open exactly
+        // one audit record; the loser is told a review is already open.
+        const admin2: ServerUser = { ...admin, id: "admin-2" };
+        const opens = await Promise.allSettled([openRefundReview(admin, dto.code), openRefundReview(admin2, dto.code)]);
+        expect(opens.filter((r) => r.status === "fulfilled")).toHaveLength(1);
+        const rejected = opens.find((r) => r.status === "rejected") as PromiseRejectedResult;
+        expect((rejected.reason as { code?: string }).code).toBe("ALREADY_OPEN");
+        expect(await RefundRecordModel.countDocuments({ bookingCode: dto.code })).toBe(1);
+        // The booking is NOT settled: without an approved, completed review it stays pending.
+        expect((await bookingOf(dto.code)).paymentStatus).toBe("REFUND_PENDING");
         expect(await AuditLogModel.countDocuments({ action: "BOOKING_CANCELLED" })).toBe(1);
-        expect(await AuditLogModel.countDocuments({ action: "REFUND_RECORDED" })).toBe(1);
+        expect(await AuditLogModel.countDocuments({ action: "REFUND_REVIEW_OPENED" })).toBe(1);
         await assertConsistent();
     });
 

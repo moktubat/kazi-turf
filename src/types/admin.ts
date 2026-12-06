@@ -36,7 +36,6 @@ export interface AdminBookingDto extends BookingDto {
         /** Undo a check-out: the booking goes back to Checked in (or Booked, if it was never checked in). */
         undoCheckOut: boolean;
         cancel: boolean;
-        refund: boolean;
         handleRequest: boolean;
         /** Staff may add or change the counter discount (Booked or Checked in, no payment in flight). */
         editDiscount: boolean;

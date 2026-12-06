@@ -1,6 +1,7 @@
 import "server-only";
 import { randomUUID } from "crypto";
 import { policies } from "@/data/site";
+import { MIN_SLOT_PRICE } from "@/lib/pricing";
 import { BookingModel, PaymentModel, SlotClaimModel } from "@/models";
 import type { ServerUser } from "@/server/auth/session";
 import { findOwned, settle } from "@/server/bookings";
@@ -89,7 +90,7 @@ export async function startBkashPayment(
     if (
         typeof amount !== "number" ||
         !Number.isFinite(amount) ||
-        amount < 10 || // bKash minimum
+        amount < MIN_SLOT_PRICE || // bKash minimum (bkash.com: minimum payment is ৳1)
         amount > 1_000_000 // sanity cap
     ) {
         throw new AppError(

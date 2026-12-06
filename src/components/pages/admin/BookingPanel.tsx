@@ -1,7 +1,7 @@
 // Shared booking drawer content: used by the Staff Desk and /admin/bookings.
 "use client";
 import { useCallback, useEffect, useState } from "react";
-import { AlertTriangle, BadgePercent, Banknote, Check, CheckCircle2, HandCoins, History, LogIn, LogOut, Phone, Printer, RotateCcw, StickyNote, Undo2, XCircle } from "lucide-react";
+import { AlertTriangle, BadgePercent, Banknote, Check, CheckCircle2, HandCoins, History, LogIn, LogOut, Phone, Printer, StickyNote, Undo2, XCircle } from "lucide-react";
 import { Badge } from "@/components/ui/Badge";
 import { Button } from "@/components/ui/Button";
 import { BookingStatusBadge, PaymentStatusBadge } from "@/components/ui/StatusBadge";
@@ -12,10 +12,10 @@ import { formatDateTime } from "@/lib/formatAdmin";
 import { hasVerifiedPayment, printReceipt } from "@/lib/printReceipt";
 import type { Role } from "@/types";
 import type { AdminBookingDto, AuditEntryDto } from "@/types/admin";
-import { CancelForm, CheckOutForm, ChargeForm, CheckInForm, CollectForm, DiscountForm, NoteForm, RefundForm, UndoCheckInForm, UndoCheckOutForm } from "./ActionForms";
+import { CancelForm, CheckOutForm, ChargeForm, CheckInForm, CollectForm, DiscountForm, NoteForm, UndoCheckInForm, UndoCheckOutForm } from "./ActionForms";
 import { RefundReview } from "./RefundReview";
 
-type Mode = null | "checkin" | "checkout" | "undocheckout" | "collect" | "cancel" | "refund" | "discount" | "charge" | "note" | "undo";
+type Mode = null | "checkin" | "checkout" | "undocheckout" | "collect" | "cancel" | "discount" | "charge" | "note" | "undo";
 type State =
     | { kind: "loading" }
     | { kind: "error"; message: string }
@@ -323,11 +323,6 @@ export function BookingPanel({
                             <Printer size={18} aria-hidden /> Print receipt
                         </Button>
                     )}
-                    {b.can.refund && (
-                        <Button variant="outline" onClick={() => open("refund")}>
-                            <RotateCcw size={18} aria-hidden /> Record refund
-                        </Button>
-                    )}
                     {b.can.undoCheckIn && (
                         <Button variant="outline" onClick={() => open("undo")}>
                             <Undo2 size={18} aria-hidden /> Undo check-in (back to Booked)
@@ -353,7 +348,6 @@ export function BookingPanel({
             {mode === "charge" && <ChargeForm {...formProps} onSubmit={(body) => run("charge", body)} />}
             {mode === "note" && <NoteForm {...formProps} onSubmit={(body) => run("note", body)} />}
             {mode === "cancel" && <CancelForm {...formProps} onSubmit={(body) => run("cancel", body)} />}
-            {mode === "refund" && <RefundForm {...formProps} onSubmit={(body) => run("refund", body)} />}
             {mode === "undo" && <UndoCheckInForm {...formProps} onSubmit={(body) => run("undo-check-in", body)} />}
 
             <details className="rounded-xl border border-evergreen/10 p-3 text-sm">

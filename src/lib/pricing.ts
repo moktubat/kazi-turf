@@ -50,7 +50,7 @@ export function applyDiscount(
     };
 }
 /** Lowest price a customer can ever be charged for one slot, discounts included. */
-export const MIN_SLOT_PRICE = 100;
+export const MIN_SLOT_PRICE = 1;
 /** Largest percentage a regular-price discount may take off. */
 export const MAX_REGULAR_DISCOUNT_PERCENT = 90;
 

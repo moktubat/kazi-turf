@@ -17,12 +17,11 @@ import { logAudit } from "@/server/audit";
 import { plain } from "@/server/db/util";
 import { AppError } from "@/server/http";
 import type { Booking } from "@/types/booking";
-import type { Payment, RefundRecord } from "@/types/ops";
+import type { Payment, RefundPaymentSnapshot, RefundRecord } from "@/types/ops";
 import { bkashRefund, bkashRefundStatus } from "@/server/payments/bkash";
 import type { BkashCallCtx } from "@/server/payments/bkashLog";
 import { calculateRefund, type RefundCalc } from "@/lib/refund-policy";
 
-const REFUNDABLE = new Set(["REFUND_PENDING", "REFUNDED"]);
 const sku = (code: string) => `KAZI-${code}`;
 
 /**
@@ -43,22 +42,48 @@ async function refundLogCtx(r: RefundRecord): Promise<BkashCallCtx> {
     };
 }
 
-/** The audit context frozen when a review opens (slot times, request time, money received). */
+/**
+ * The audit context frozen when a review opens (slot times, request time, money received).
+ * EVERY successful payment is frozen (any provider — bKash advance, cash balance): a booking
+ * can hold several successful payments (a retried advance, a cash top-up), and the bKash
+ * Refund API is always called against ONE original transaction, so the record must never
+ * pretend a combined amount lives on a single payment.
+ */
 async function refundContext(code: string, now: Date) {
     const b = plain<Booking>(await BookingModel.findOne({ bookingCode: code }).lean());
     if (!b) throw new AppError("NOT_FOUND", "Booking not found.", 404);
-    if (!REFUNDABLE.has(b.paymentStatus)) {
+    if (b.paymentStatus !== "REFUND_PENDING") {
         throw new AppError("NOT_REFUNDABLE", "There is no pending refund on this booking.", 409);
     }
 
-    const payments = await PaymentModel.find({ bookingId: b.id, provider: "BKASH", status: "SUCCESS" }).lean<
-        (Payment & { providerPaymentId?: string; providerTrxId?: string })[]
+    const rows = await PaymentModel.find({ bookingId: b.id, status: "SUCCESS" }).lean<
+        (Payment & { providerPaymentId?: string; providerTxnId?: string })[]
     >();
-    const collected = payments.reduce((sum, p) => sum + p.amount, 0);
-    if (payments.length === 0 || collected <= 0) {
-        throw new AppError("NOT_REFUNDABLE", "No bKash payment was received on this booking.", 409);
+    const collected = rows.reduce((sum, p) => sum + p.amount, 0);
+    if (rows.length === 0 || collected <= 0) {
+        throw new AppError("NOT_REFUNDABLE", "No payment was received on this booking.", 409);
     }
-    const ref = payments[0];
+    // Frozen per-payment snapshot (deterministic order: newest first).
+    const payments: RefundPaymentSnapshot[] = rows
+        .slice()
+        .sort((x, y) => (y.createdAt ?? "").localeCompare(x.createdAt ?? ""))
+        .map((p) => ({
+            id: p.id,
+            provider: p.provider,
+            providerPaymentId: p.providerPaymentId ?? undefined,
+            providerTxnId: p.providerTxnId ?? undefined,
+            amount: p.amount,
+            invoice: p.invoice ?? undefined,
+        }));
+
+    // The payment the bKash Refund API would run against: the LARGEST successful bKash
+    // payment (a refund can never exceed its original transaction's amount). A booking
+    // paid only in cash has none — the refund is then manual-only, by design.
+    const ref = payments
+        .filter((p): p is RefundPaymentSnapshot & { providerPaymentId: string; providerTxnId: string } =>
+            p.provider === "BKASH" && !!p.providerPaymentId && !!p.providerTxnId
+        )
+        .sort((x, y) => y.amount - x.amount)[0] ?? null;
 
     // The customer's request timestamp: their latest CANCEL change request (cancelBooking
     // marks it HANDLED, so the status is not filtered), else the admin cancellation.
@@ -72,6 +97,7 @@ async function refundContext(code: string, now: Date) {
     return {
         b,
         ref,
+        payments,
         collected,
         requestedAt,
         requestedReason: open?.reason ?? b.cancelReason ?? undefined,
@@ -104,8 +130,7 @@ export async function openRefundReview(user: ServerUser, code: string, now: Date
         status: { $in: ["PENDING", "APPROVED", "PROCESSING"] },
     }).lean();
     if (existing) throw new AppError("ALREADY_OPEN", "A refund review is already open for this booking.", 409);
-
-    const { b, ref, collected, requestedAt, requestedReason, customerRequested } = await refundContext(code, now);
+    const { b, ref, payments, collected, requestedAt, requestedReason, customerRequested } = await refundContext(code, now);
     // The owner-approved policy decides the eligible amount from the frozen facts. A
     // booking cancelled without a customer CANCEL request is a venue cancellation (100%).
     const calculation = calculateEligibleRefund({
@@ -119,9 +144,12 @@ export async function openRefundReview(user: ServerUser, code: string, now: Date
         bookingId: b.id,
         bookingCode: b.bookingCode,
         branchId: b.branchId ?? null,
-        paymentId: ref.id,
-        providerPaymentId: ref.providerPaymentId ?? null,
-        providerTrxId: ref.providerTxnId ?? null,
+        paymentId: ref?.id ?? null,
+        providerPaymentId: ref?.providerPaymentId ?? null,
+        providerTrxId: ref?.providerTxnId ?? null,
+        // Every successful payment, frozen: the execution step may only send an amount the
+        // targeted original transaction can actually carry.
+        payments,
         slotTimes: (b.cellStarts ?? []).map(String),
         requestedAt,
         requestedReason: requestedReason ?? null,
@@ -132,7 +160,17 @@ export async function openRefundReview(user: ServerUser, code: string, now: Date
         status: "PENDING" as const,
         createdAt: now.toISOString(),
     };
-    await RefundRecordModel.create(record);
+    try {
+        await RefundRecordModel.create(record);
+    } catch (e) {
+        // The partial unique index (one_open_refund_review_per_booking) is the real gate:
+        // two admins opening a review together race past the check above, and exactly one
+        // insert wins. E11000 = the other admin just created the record.
+        if ((e as { code?: number }).code === 11000) {
+            throw new AppError("ALREADY_OPEN", "A refund review is already open for this booking.", 409);
+        }
+        throw e;
+    }
     await logAudit(user, {
         action: "REFUND_REVIEW_OPENED",
         entityType: "BOOKING",
@@ -141,7 +179,8 @@ export async function openRefundReview(user: ServerUser, code: string, now: Date
         meta: {
             collectedAmount: collected,
             requestedAt,
-            paymentId: ref.id,
+            paymentId: ref?.id ?? null,
+            paymentCount: payments.length,
             calculatedAmount: calculation ? calculation.amount : null,
             rule: calculation?.rule ?? null,
         },
@@ -170,23 +209,48 @@ export async function decideRefund(
             throw new AppError("RULE_REQUIRED", "Record the refund rule that was applied.", 400);
         }
     }
+    // The record as it stands — every amount check below runs against the FROZEN facts,
+    // not against anything the request claims.
+    const current = plain<RefundRecord>(
+        (await RefundRecordModel.findOne({ id: recordId }).lean()) as unknown as Record<string, unknown>
+    );
+    if (input.decision === "APPROVED") {
+        // Hard cap: a refund can never exceed the money actually received on the booking,
+        // no matter what the approving admin typed.
+        if (input.approvedAmount! > (current?.collectedAmount ?? 0)) {
+            throw new AppError(
+                "AMOUNT_EXCEEDS_COLLECTED",
+                `The approved amount cannot exceed what was actually received (৳${(current?.collectedAmount ?? 0).toFixed(2)}).`,
+                400
+            );
+        }
+        // Policy override: approving MORE than the policy calculated needs a recorded
+        // reason (less is always allowed). A ৳0 approval stays governed by its own rule.
+        if (
+            !input.note?.trim() &&
+            current?.calculation &&
+            input.approvedAmount! > 0 &&
+            input.approvedAmount! > (current.calculatedAmount ?? 0)
+        ) {
+            throw new AppError(
+                "OVERRIDE_REASON_REQUIRED",
+                "Approving more than the policy calculated needs a note explaining the exception.",
+                400
+            );
+        }
+    }
     // A ৳0 approval is only honest when the policy itself calculated ৳0 (e.g. cancelled
     // less than 24 hours before the slot, or a no-show): nothing is owed, so approving it
     // also settles the booking (REFUND_PENDING → REFUNDED). A positive amount can never
     // be forced down to zero this way.
     const zeroApproval =
         input.decision === "APPROVED" && input.approvedAmount === 0;
-    if (zeroApproval) {
-        const current = plain<RefundRecord>(
-            (await RefundRecordModel.findOne({ id: recordId }).lean()) as unknown as Record<string, unknown>
+    if (zeroApproval && current && current.calculatedAmount !== 0) {
+        throw new AppError(
+            "INVALID_AMOUNT",
+            "A ৳0 approval is only valid when the policy calculated ৳0. Enter the eligible amount.",
+            400
         );
-        if (current && current.calculatedAmount !== 0) {
-            throw new AppError(
-                "INVALID_AMOUNT",
-                "A ৳0 approval is only valid when the policy calculated ৳0. Enter the eligible amount.",
-                400
-            );
-        }
     }
     const claim = await RefundRecordModel.findOneAndUpdate(
         { id: recordId, decision: "PENDING" },
@@ -233,13 +297,25 @@ export async function completeManualRefund(
     now: Date = new Date()
 ): Promise<RefundRecord> {
     assertSuperAdmin(user);
+    // State first (the same error the atomic claim would give), then the reference: a
+    // manual completion must carry a genuine reference (receipt / bank slip / merchant
+    // panel number) — this is the only proof the audit trail will ever have. The route
+    // schema enforces the same minimum; the service repeats it so no caller can bypass it.
+    const current = await RefundRecordModel.findOne({ id: recordId }).lean<RefundRecord>();
+    if (!current || current.status !== "APPROVED") {
+        throw new AppError("NOT_EXECUTABLE", "Only an approved refund can be completed.", 409);
+    }
+    const reference = input.reference?.trim() ?? "";
+    if (reference.length < 3) {
+        throw new AppError("INVALID_REFERENCE", "Enter the receipt or reference of the refund you paid (at least 3 characters).", 400);
+    }
     const claim = await RefundRecordModel.findOneAndUpdate(
         { id: recordId, status: "APPROVED" },
         {
             $set: {
                 status: "COMPLETED",
                 method: "MANUAL",
-                reference: input.reference.trim(),
+                reference,
                 refundedAt: now.toISOString(),
                 lastError: null,
                 decisionNote: input.note ?? null,
@@ -249,7 +325,7 @@ export async function completeManualRefund(
     ).lean<RefundRecord>();
     if (!claim) throw new AppError("NOT_EXECUTABLE", "Only an approved refund can be completed.", 409);
 
-    // Same guarded transition the existing recordRefund route makes: booking goes
+    // Same guarded transition every refund completion uses: booking goes
     // REFUND_PENDING -> REFUNDED, or already is (that path stays compatible).
     await BookingModel.updateOne({ id: claim.bookingId, paymentStatus: "REFUND_PENDING" }, { $set: { paymentStatus: "REFUNDED" } });
     await logAudit(user, {
@@ -283,6 +359,30 @@ export async function executeBkashRefund(
     }
     if (!current.providerPaymentId || !current.providerTrxId) {
         throw new AppError("NOT_EXECUTABLE", "The bKash payment/trx references are missing on this record.", 409);
+    }
+    // A bKash refund can never exceed the ORIGINAL transaction it is issued against. A
+    // booking may hold several successful payments (a retried advance, a cash balance):
+    // the approved amount is checked against the money actually received at approval time,
+    // and here against the single payment this refund targets — a combined amount is never
+    // silently sent against one payment. Anything above it must be refunded manually.
+    const target = (current.payments ?? []).find((p) => p.id === current.paymentId && p.provider === "BKASH");
+    const targetCap = target?.amount ?? Number.POSITIVE_INFINITY; // legacy records without the snapshot: no new cap
+    if ((current.approvedAmount ?? 0) > targetCap) {
+        throw new AppError(
+            "AMOUNT_EXCEEDS_PAYMENT",
+            `The approved ৳${(current.approvedAmount ?? 0).toFixed(2)} exceeds this bKash payment (৳${targetCap.toFixed(2)}). Refund the rest manually.`,
+            409
+        );
+    }
+    // Double-refund guard: the money must still be pending on the booking. A booking that
+    // is already REFUNDED has had its refund completed — never fire a second one at bKash.
+    const bookingNow = await BookingModel.findOne({ id: current.bookingId }, { paymentStatus: 1 }).lean<{ paymentStatus?: string }>();
+    if (bookingNow?.paymentStatus !== "REFUND_PENDING") {
+        throw new AppError(
+            "BOOKING_NOT_REFUNDABLE",
+            "This booking no longer has a refund pending — the money has already been returned or the state changed.",
+            409
+        );
     }
 
     // Resolved BEFORE the claim: a failing lookup must never leave the record in PROCESSING.
@@ -352,7 +452,15 @@ export async function executeBkashRefund(
             entityType: "BOOKING",
             entityId: current.bookingCode,
             branchId: current.branchId ?? null,
-            meta: { recordId, amount: current.approvedAmount ?? null, refundTrxId: outcome.refundTrxId ?? null },
+            // The provider-verified amount is kept next to the approved one: a mismatch
+            // between what bKash says it refunded and what was approved is visible later.
+            meta: {
+                recordId,
+                amount: current.approvedAmount ?? null,
+                refundTrxId: outcome.refundTrxId ?? null,
+                refundAmount: outcome.refundAmount ?? null,
+                originalTrxAmount: outcome.originalTrxAmount ?? null,
+            },
         });
         return plain<RefundRecord>(done ?? claimed);
     }
@@ -402,7 +510,12 @@ export async function refreshBkashRefundStatus(
     if (current.status !== "PROCESSING") {
         throw new AppError("NOT_PENDING", "Only a refund in PROCESSING has a status to check.", 409);
     }
-    const outcome = await bkashRefundStatus(current.providerPaymentId!, current.providerTrxId!, await refundLogCtx(current));
+    if (!current.providerPaymentId || !current.providerTrxId) {
+        // Never send an undefined/garbage provider id to the status API: without the real
+        // bKash references there is nothing to check (manual-only record or legacy data).
+        throw new AppError("NOT_EXECUTABLE", "The bKash payment/trx references are missing on this record.", 409);
+    }
+    const outcome = await bkashRefundStatus(current.providerPaymentId, current.providerTrxId, await refundLogCtx(current));
     if (outcome.state === "COMPLETED") {
         const done = await RefundRecordModel.findOneAndUpdate(
             { id: recordId, status: "PROCESSING" },
@@ -424,7 +537,13 @@ export async function refreshBkashRefundStatus(
             entityType: "BOOKING",
             entityId: current.bookingCode,
             branchId: current.branchId ?? null,
-            meta: { recordId, amount: current.approvedAmount ?? null, refundTrxId: outcome.refundTrxId ?? null, via: "status-check" },
+            meta: {
+                recordId,
+                amount: current.approvedAmount ?? null,
+                refundTrxId: outcome.refundTrxId ?? null,
+                refundAmount: outcome.refundAmount ?? null,
+                via: "status-check",
+            },
         });
         return plain<RefundRecord>(done ?? current);
     }

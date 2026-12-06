@@ -14,7 +14,6 @@ export const AUDIT_ACTIONS = [
     "DISCOUNT_UPDATED",
     "CHARGE_UPDATED",
     "NOTE_UPDATED",
-    "REFUND_RECORDED",
     "REFUND_REVIEW_OPENED", // a refund audit record was opened (Super Admin)
     "REFUND_APPROVED", // the review was approved; the amount and applied rule are in meta
     "REFUND_REJECTED", // the review was rejected; the reason is in meta
@@ -102,6 +101,21 @@ export interface Payment {
 }
 
 /**
+ * Frozen snapshot of ONE successful payment on the booking, taken when the review was
+ * opened. The bKash Refund API is always called against ONE original transaction — a
+ * combined amount is never silently sent against a single payment — so the record keeps
+ * every successful payment and its provider references.
+ */
+export interface RefundPaymentSnapshot {
+    id: string; // our Payment.id
+    provider: "BKASH" | "CASH";
+    providerPaymentId?: string; // bKash paymentID (BKASH only)
+    providerTxnId?: string; // bKash original trxID (BKASH only)
+    amount: number;
+    invoice?: string;
+}
+
+/**
  * Refund audit trail (see RefundRecordModel). Refunds are decided by a Super Admin and
  * executed manually; a bKash API refund runs only after an explicit admin trigger.
  */
@@ -115,6 +129,8 @@ export interface RefundRecord {
     paymentId?: string; // our Payment.id the refund is against
     providerPaymentId?: string; // bKash paymentID
     providerTrxId?: string; // bKash original trxID
+    /** Every successful payment on the booking, frozen when the review was opened. */
+    payments?: RefundPaymentSnapshot[];
     slotTimes?: string[]; // original slot start times (UTC ISO)
     requestedAt?: string; // when the customer's refund/cancellation request arrived
     requestedReason?: string;

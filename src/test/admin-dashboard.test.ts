@@ -169,7 +169,8 @@ describe("admin feedback copy", () => {
         expect(countLabel(1, 1, 1, 1)).toBe("1 booking");
         expect(countLabel(20, 20, 1, 1)).toBe("20 bookings");
         expect(countLabel(25, 54, 1, 3)).toBe("Showing 25 of 54 bookings · Page 1 of 3");
-        for (const a of ["check-in", "check-out", "undo-check-out", "collect-balance", "cancel", "refund", "request"] as const) {
+        // "refund" is not a booking action any more: refunds live in the review workflow.
+        for (const a of ["check-in", "check-out", "undo-check-out", "collect-balance", "cancel", "request"] as const) {
             expect(actionSuccessMessage(a)).toMatch(/\.$/);
         }
     });

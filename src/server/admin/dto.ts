@@ -252,10 +252,9 @@ export async function toAdminDto(
                     b.bookingStatus === "PENDING_PAYMENT") &&
                 b.paymentStatus !== "PENDING",
 
-            refund:
-                viewer.role === "SUPER_ADMIN" &&
-                b.paymentStatus === "REFUND_PENDING",
-
+            // Refunds are NOT a drawer action: a booking with money to return goes through
+            // the Super-Admin refund review workflow (RefundReview), which reads the
+            // paymentStatus directly. The legacy "record refund" button was retired.
             handleRequest: !!openReq,
 
             // The counter discount, the additional charge and the staff note can be added

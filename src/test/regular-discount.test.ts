@@ -98,11 +98,11 @@ describe("validation (the same schema runs on the server for every save)", () =>
         expect(msg({ discountType: "PERCENT", discountDirection: "DISCOUNT", discountValue: 91 })).toMatch(/1–90%/);
         expect(msg({ discountType: "PERCENT", discountDirection: "DISCOUNT", discountValue: 0 })).toBeTruthy();
     });
-    it("the price after the discount can never drop below ৳100 (so never ৳0 or negative)", () => {
-        expect(msg({ pricePerSlot: 250, discountType: "FIXED", discountDirection: "DISCOUNT", discountValue: 150 })).toBeNull(); // ৳100
-        expect(msg({ pricePerSlot: 250, discountType: "FIXED", discountDirection: "DISCOUNT", discountValue: 151 })).toMatch(/at least ৳100/);
-        expect(msg({ pricePerSlot: 250, discountType: "FIXED", discountDirection: "DISCOUNT", discountValue: 300 })).toMatch(/at least ৳100/);
-        expect(msg({ pricePerSlot: 100, discountType: "PERCENT", discountDirection: "DISCOUNT", discountValue: 10 })).toMatch(/at least ৳100/);
+    it("the price after the discount can never drop below ৳1 (so never ৳0 or negative)", () => {
+        expect(msg({ pricePerSlot: 400, discountType: "FIXED", discountDirection: "DISCOUNT", discountValue: 399 })).toBeNull(); // ৳1
+        expect(msg({ pricePerSlot: 250, discountType: "FIXED", discountDirection: "DISCOUNT", discountValue: 249 })).toBeNull(); // ৳1
+        expect(msg({ pricePerSlot: 250, discountType: "FIXED", discountDirection: "DISCOUNT", discountValue: 250 })).toMatch(/at least ৳1\./);
+        expect(msg({ pricePerSlot: 250, discountType: "FIXED", discountDirection: "DISCOUNT", discountValue: 300 })).toMatch(/at least ৳1\./);
     });
     it("a type without a value is refused; text or fractions are refused", () => {
         expect(msg({ discountType: "FIXED", discountDirection: "DISCOUNT", discountValue: null })).toBeTruthy();

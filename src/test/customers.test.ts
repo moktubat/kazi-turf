@@ -2,7 +2,7 @@
 // a fixed number of queries per page. Isolated in-memory MongoDB.
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 vi.mock("next/cache", () => ({ revalidatePath: () => undefined, revalidateTag: () => undefined }));
-vi.mock("next/navigation", () => ({ usePathname: () => "/admin", useSearchParams: () => new URLSearchParams(), useRouter: () => ({ refresh() {} }) }));
+vi.mock("next/navigation", () => ({ usePathname: () => "/admin", useSearchParams: () => new URLSearchParams(), useRouter: () => ({ refresh() { } }) }));
 import mongoose from "mongoose";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
@@ -72,8 +72,13 @@ beforeAll(async () => {
     const others = [booking(uuid(3), { date: addDays(TODAY, -1), slot: 9, bookingStatus: "EXPIRED", paymentStatus: "NOT_STARTED" })];
     const walkin = booking("walkin:01712345678", { source: "counter" });
     await BookingModel.insertMany([r1, r2, r3, r4, r5, r6, ...extra, ...others, walkin]);
+    // r2's two payments get DISTINCT createdAt values: the history list sorts by createdAt,
+    // and two payments written in the same millisecond would tie with undefined order.
     await PaymentModel.insertMany([
-        pay(r1, 600), pay(r2, 600), pay(r2, 1400, "SUCCESS", "CASH"), pay(r4, 600), pay(r5, 600), pay(r6, 600, "FAILED"),
+        pay(r1, 600),
+        pay(r2, 600, "SUCCESS", "BKASH", new Date(1000).toISOString()),
+        pay(r2, 1400, "SUCCESS", "CASH", new Date(2000).toISOString()),
+        pay(r4, 600), pay(r5, 600), pay(r6, 600, "FAILED"),
         ...extra.map((b) => pay(b, 600)),
     ]);
 }, 180_000);

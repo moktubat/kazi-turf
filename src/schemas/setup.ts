@@ -211,8 +211,8 @@ const adjustmentRules = (v: z.infer<typeof adjustmentBase>, ctx: z.RefinementCtx
     if (v.type === "PERCENT" && v.direction === "SURCHARGE" && v.value > 200) {
         ctx.addIssue({ code: "custom", path: ["value"], message: "An increase can be at most 200%" });
     }
-    if (v.type === "PRICE" && v.value < 100) {
-        ctx.addIssue({ code: "custom", path: ["value"], message: "Enter the new slot price (at least ৳100)" });
+    if (v.type === "PRICE" && v.value < MIN_SLOT_PRICE) {
+        ctx.addIssue({ code: "custom", path: ["value"], message: `Enter the new slot price (at least ৳${MIN_SLOT_PRICE})` });
     }
 };
 

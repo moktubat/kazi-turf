@@ -31,6 +31,7 @@ import { bkashCreate, bkashExecute, bkashRefund, bkashRefundStatus, type BkashRe
 import { settlePayment } from "@/server/payments/settle";
 import { startBkashPayment } from "@/server/payments/start";
 import { createBooking } from "@/server/bookings";
+import { createWalkIn } from "@/server/admin/walkin";
 import type { Booking } from "@/types/booking";
 import type { Payment, RefundRecord } from "@/types/ops";
 import { startDb, resetDb, stopDb } from "./helpers";
@@ -353,6 +354,170 @@ describe("audit trail", () => {
     });
 });
 
+describe("backend amount limits (approval)", () => {
+    it("an approval above the money actually received is refused", async () => {
+        const b = await refundPendingBooking(); // ৳200 collected
+        const record = await openRefundReview(b.adminUser, b.code);
+        await expect(
+            decideRefund(b.adminUser, record.id, { decision: "APPROVED", approvedAmount: b.payment.amount + 100, appliedRule: "greedy", note: "more than collected" })
+        ).rejects.toMatchObject({ code: "AMOUNT_EXCEEDS_COLLECTED" });
+        // The record stays undecided and the booking untouched.
+        expect((await RefundRecordModel.findOne({ id: record.id }).lean<RefundRecord>())?.decision).toBe("PENDING");
+        expect((await getBooking(b.code)).paymentStatus).toBe("REFUND_PENDING");
+    });
+
+    it("approving more than the policy calculated needs a recorded reason (policy override)", async () => {
+        const b = await refundPendingBooking();
+        const record = await openRefundReview(b.adminUser, b.code);
+        // calculatedAmount is the full amount here (slot 7 days out → 100%); use a 50%
+        // booking instead so there is room above the calculation. Simulate the 50% tier
+        // by freezing the calculation, the way the real policy would have.
+        await RefundRecordModel.updateOne({ id: record.id }, { calculatedAmount: Math.round(b.payment.amount / 2), calculation: { percent: 50, tier: "HALF", rule: "Cancelled 24–48 hours before the slot — 50% refund", base: b.payment.amount, amount: Math.round(b.payment.amount / 2), slotStart: record.slotTimes?.[0] ?? null, hoursBeforeSlot: 30 } });
+        await expect(
+            decideRefund(b.adminUser, record.id, { decision: "APPROVED", approvedAmount: b.payment.amount, appliedRule: "Owner goodwill" })
+        ).rejects.toMatchObject({ code: "OVERRIDE_REASON_REQUIRED" });
+        // The same override WITH a reason goes through.
+        const decided = await decideRefund(b.adminUser, record.id, { decision: "APPROVED", approvedAmount: b.payment.amount, appliedRule: "Owner goodwill", note: "Owner instructed full refund" });
+        expect(decided.approvedAmount).toBe(b.payment.amount);
+        expect(decided.decisionNote).toBe("Owner instructed full refund");
+    });
+
+    it("approving less than the policy calculated never needs an override reason", async () => {
+        const b = await refundPendingBooking();
+        const record = await openRefundReview(b.adminUser, b.code);
+        const half = Math.round(b.payment.amount / 2);
+        const decided = await decideRefund(b.adminUser, record.id, { decision: "APPROVED", approvedAmount: half, appliedRule: "Venue discretion" });
+        expect(decided.approvedAmount).toBe(half);
+    });
+});
+
+describe("multiple successful payments", () => {
+    /** A booking that holds TWO successful bKash payments (a retried advance that both settled). */
+    async function twoPaymentBooking() {
+        const b = await refundPendingBooking();
+        const second = await PaymentModel.create({
+            id: "pay-2",
+            bookingId: b.bookingId,
+            provider: "BKASH",
+            kind: "ADVANCE",
+            providerPaymentId: "PID2",
+            providerTxnId: "TRX2",
+            invoice: "KTB2",
+            amount: b.payment.amount,
+            currency: "BDT",
+            status: "SUCCESS",
+            createdAt: new Date().toISOString(),
+        });
+        return { ...b, second: plain<Payment>(second.toObject()) };
+    }
+
+    it("freezes every successful payment; the refund targets the LARGEST bKash payment", async () => {
+        const b = await twoPaymentBooking();
+        const record = await openRefundReview(b.adminUser, b.code);
+        // Collected is the sum of BOTH payments; the policy applies to everything received.
+        expect(record.collectedAmount).toBe(b.payment.amount * 2);
+        expect(record.payments).toHaveLength(2);
+        expect(record.payments?.map((p) => p.id).sort()).toEqual([b.payment.id, b.second.id].sort());
+        // Equal amounts: the newest successful payment wins the tie deterministically.
+        expect([b.payment.id, b.second.id]).toContain(record.paymentId);
+        expect(record.providerPaymentId).toBe(record.payments?.find((p) => p.id === record.paymentId)?.providerPaymentId);
+        expect(record.calculatedAmount).toBe(b.payment.amount * 2); // 100% of everything received
+    });
+
+    it("never sends a combined refund against one payment: execution above the original transaction is refused", async () => {
+        const b = await twoPaymentBooking();
+        const record = await openRefundReview(b.adminUser, b.code);
+        // The whole collected amount is approvable, but it exceeds the single bKash
+        // transaction the API refund would run against — the API path must refuse it.
+        await decideRefund(b.adminUser, record.id, { decision: "APPROVED", approvedAmount: record.collectedAmount!, appliedRule: "Full refund of everything received", note: "Both payments refunded manually in one transfer" });
+        await expect(executeBkashRefund(b.adminUser, record.id, { reason: "Cancelled booking" })).rejects.toMatchObject({ code: "AMOUNT_EXCEEDS_PAYMENT" });
+        expect(bkashRefund).not.toHaveBeenCalled();
+        expect((await getBooking(b.code)).paymentStatus).toBe("REFUND_PENDING");
+    });
+
+    it("an amount the original transaction can carry is refunded through the API", async () => {
+        const b = await twoPaymentBooking();
+        const record = await openRefundReview(b.adminUser, b.code);
+        await decideRefund(b.adminUser, record.id, { decision: "APPROVED", approvedAmount: b.payment.amount, appliedRule: "Full advance" });
+        vi.mocked(bkashRefund).mockResolvedValue(refundDto({ refundAmount: b.payment.amount }));
+        const completed = await executeBkashRefund(b.adminUser, record.id, { reason: "Cancelled booking" });
+        expect(completed.status).toBe("COMPLETED");
+        // Exactly the approved amount — never the combined collected total — is sent,
+        // against the frozen provider references of the targeted payment.
+        expect(vi.mocked(bkashRefund).mock.calls[0][0]).toMatchObject({ paymentId: record.providerPaymentId, trxId: record.providerTrxId, amount: b.payment.amount });
+        expect((await getBooking(b.code)).paymentStatus).toBe("REFUNDED");
+    });
+
+    it("a cash-only booking can still get a review — manual completion, no bKash API", async () => {
+        // A walk-in paid cash at the counter: the refund is manual by nature. The review
+        // must open (everything received is refundable) with no bKash references at all.
+        const adminUser = admin("u-admin");
+        const dto = await createWalkIn(adminUser, { pitchId: "bogura-b", cellStarts: [await cell()], phone: "01711111111", name: "Karim", cashReceived: 200 });
+        await cancelBooking(adminUser, dto.code, "Walk-in customer asked to cancel");
+        const record = await openRefundReview(adminUser, dto.code);
+        expect(record.collectedAmount).toBe(200);
+        expect(record.paymentId).toBeNull();
+        expect(record.providerPaymentId).toBeNull();
+        // The API refund has nothing to run against; manual completion works.
+        await expect(executeBkashRefund(adminUser, record.id, { reason: "x" })).rejects.toMatchObject({ code: "NOT_EXECUTABLE" });
+        await decideRefund(adminUser, record.id, { decision: "APPROVED", approvedAmount: 200, appliedRule: "Venue cancelled the walk-in — full cash refund" });
+        const done = await completeManualRefund(adminUser, record.id, { reference: "CASH-RC-0100" });
+        expect(done.status).toBe("COMPLETED");
+        expect((await getBooking(dto.code)).paymentStatus).toBe("REFUNDED");
+    });
+});
+
+describe("duplicate execution and state guards", () => {
+    it("a refund can never be executed twice: a booking already REFUNDED refuses the API call", async () => {
+        const b = await refundPendingBooking();
+        const record = await openRefundReview(b.adminUser, b.code);
+        await decideRefund(b.adminUser, record.id, { decision: "APPROVED", approvedAmount: b.payment.amount, appliedRule: "Full advance" });
+        // Simulate the money having gone back through another completed record.
+        await BookingModel.updateOne({ id: b.bookingId }, { paymentStatus: "REFUNDED" });
+        await expect(executeBkashRefund(b.adminUser, record.id, { reason: "x" })).rejects.toMatchObject({ code: "BOOKING_NOT_REFUNDABLE" });
+        expect(bkashRefund).not.toHaveBeenCalled();
+        expect((await RefundRecordModel.findOne({ id: record.id }).lean<RefundRecord>())?.status).toBe("APPROVED"); // untouched
+    });
+
+    it("no new review opens once the refund is done: REFUNDED bookings are not refundable again", async () => {
+        const b = await refundPendingBooking();
+        const record = await openRefundReview(b.adminUser, b.code);
+        await decideRefund(b.adminUser, record.id, { decision: "APPROVED", approvedAmount: b.payment.amount, appliedRule: "Full advance" });
+        await completeManualRefund(b.adminUser, record.id, { reference: "CASH-RC-0111" });
+        expect((await getBooking(b.code)).paymentStatus).toBe("REFUNDED");
+        await expect(openRefundReview(b.adminUser, b.code)).rejects.toMatchObject({ code: "NOT_REFUNDABLE" });
+        expect(await RefundRecordModel.countDocuments({ bookingCode: b.code })).toBe(1);
+    });
+
+    it("the status check refuses a record without bKash references instead of sending garbage", async () => {
+        const b = await refundPendingBooking();
+        const record = await openRefundReview(b.adminUser, b.code);
+        await decideRefund(b.adminUser, record.id, { decision: "APPROVED", approvedAmount: b.payment.amount, appliedRule: "Full advance" });
+        vi.mocked(bkashRefund).mockRejectedValue(new Error("fetch failed")); // unknown → PROCESSING
+        await expect(executeBkashRefund(b.adminUser, record.id, { reason: "x" })).rejects.toThrow(/bKash did not answer/);
+        // Corrupt the provider references: the status check must fail closed, not query bKash.
+        await RefundRecordModel.updateOne({ id: record.id }, { providerPaymentId: null, providerTrxId: null });
+        await expect(refreshBkashRefundStatus(b.adminUser, record.id)).rejects.toMatchObject({ code: "NOT_EXECUTABLE" });
+        expect(bkashRefundStatus).not.toHaveBeenCalled();
+    });
+});
+
+describe("manual refund completion (genuine reference required)", () => {
+    it("a reference of less than 3 characters is refused by the service itself", async () => {
+        const b = await refundPendingBooking();
+        const record = await openRefundReview(b.adminUser, b.code);
+        await decideRefund(b.adminUser, record.id, { decision: "APPROVED", approvedAmount: b.payment.amount, appliedRule: "Full advance" });
+        for (const bad of ["", "  ", "a", "ab"]) {
+            await expect(completeManualRefund(b.adminUser, record.id, { reference: bad })).rejects.toMatchObject({ code: "INVALID_REFERENCE" });
+        }
+        // Still approvable and completable with a real reference afterwards.
+        const done = await completeManualRefund(b.adminUser, record.id, { reference: "BANK-99881" });
+        expect(done.status).toBe("COMPLETED");
+        expect(done.reference).toBe("BANK-99881");
+    });
+});
+
+
 describe("owner-approved policy on real reviews", () => {
     it("a venue cancellation (no customer request) calculates 100% — MANAGEMENT_CANCEL", async () => {
         // Paid booking cancelled by an admin with NO customer CANCEL request: the venue
@@ -375,7 +540,8 @@ describe("owner-approved policy on real reviews", () => {
         expect(calc.base).toBe(record.collectedAmount);
         expect(calc.amount).toBe(Math.round((calc.base * calc.percent) / 100));
         expect(calc.slotStart).toBe(record.slotTimes?.[0]);
-        expect(calc.hoursBeforeSlot).toBeGreaterThan(160); // 7 days minus a bit
+        expect(calc.hoursBeforeSlot).toBeGreaterThanOrEqual(144); // 7 days out, measured any time of day
+        expect(calc.hoursBeforeSlot).toBeLessThan(169);
         expect(record.requestedAt).toBeTruthy();
     });
 
