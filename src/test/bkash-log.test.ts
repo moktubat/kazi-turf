@@ -41,9 +41,9 @@ afterEach(async () => {
 describe("maskPayload", () => {
     it("redacts sensitive keys wherever they appear in the tree", () => {
         const masked = maskPayload({
-            username: "01770618567",
-            password: "D7DaC<*E*eG",
-            app_secret: "jcUNPB…",
+            username: "test-merchant-user",
+            password: "test-password-<*>",
+            app_secret: "test-app-secret-dummy",
             headers: { Authorization: "tok-1", "X-App-Key": "app-key" },
             grant: { id_token: "eyJhbGciOi…", refresh_token: "rt-1", expires_in: "3600" },
             signature: "7O1VKqrts6",
@@ -54,6 +54,30 @@ describe("maskPayload", () => {
         expect(masked.headers).toEqual({ Authorization: "[REDACTED]", "X-App-Key": "[REDACTED]" });
         expect(masked.grant).toEqual({ id_token: "[REDACTED]", refresh_token: "[REDACTED]", expires_in: "3600" });
         expect(masked.signature).toBe("[REDACTED]");
+    });
+
+    it("redacts customer MSISDN / phone-number fields in any spelling, keeping the rest readable", () => {
+        const masked = maskPayload({
+            paymentID: "PID1001",
+            trxID: "TRX9Z8Y7X6W",
+            transactionStatus: "Completed",
+            customerMsisdn: "01770000000",
+            msisdn: "01770000001",
+            payerMsisdn: "01770000002",
+            MSISDN: "01770000003",
+            customerPhone: "01770000004",
+            phone_number: "01770000005",
+            mobileNumber: "01770000006",
+            customer: { mobile: "01770000007", phone: "01770000008" },
+        }) as Record<string, unknown>;
+        const dump = JSON.stringify(masked);
+        for (let i = 0; i <= 8; i++) expect(dump).not.toContain(`0177000000${i}`);
+        expect(masked.customerMsisdn).toBe("[REDACTED]");
+        expect(masked.msisdn).toBe("[REDACTED]");
+        expect(masked.MSISDN).toBe("[REDACTED]");
+        expect(masked.customer).toEqual({ mobile: "[REDACTED]", phone: "[REDACTED]" });
+        // Non-personal transaction fields stay intact for the bKash QC review.
+        expect(masked).toMatchObject({ paymentID: "PID1001", trxID: "TRX9Z8Y7X6W", transactionStatus: "Completed" });
     });
 
     it("truncates oversized string values instead of dropping them", () => {
@@ -90,7 +114,7 @@ describe("QC log capture", () => {
             BKASH_BASE_URL: "https://tokenized.sandbox.bka.sh/v2/",
             BKASH_APP_KEY: "test-app-key",
             BKASH_APP_SECRET: "test-app-secret",
-            BKASH_USERNAME: "01770618567",
+            BKASH_USERNAME: "test-merchant-user",
             BKASH_PASSWORD: "test-password",
         });
         fetchMock

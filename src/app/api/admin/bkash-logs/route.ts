@@ -6,15 +6,13 @@
 // bodies were already sanitized before persistence, so no token or credential can appear.
 import type { NextRequest } from "next/server";
 import { connection, NextResponse } from "next/server";
-import { plainAll } from "@/server/db/util";
 import { handleError } from "@/server/http";
 import { superAdminGuard } from "@/server/admin/superGuard";
-import { BkashApiLogModel } from "@/models";
 import { formatBkashLogTxt } from "@/server/payments/bkashLogExport";
-import type { BkashApiLog } from "@/server/payments/bkashLogTypes";
+import { findBkashLogsWithTokenOrigin } from "@/server/payments/bkashLogQuery";
 
 const idParam = (sp: URLSearchParams) => {
-    const v = ["correlationId", "invoice", "paymentId"].map((k) => [k, sp.get(k)?.trim() ?? ""] as const).find(([, v]) => v);
+    const v = (["correlationId", "invoice", "paymentId"] as const).map((k) => [k, sp.get(k)?.trim() ?? ""] as const).find(([, v]) => v);
     return v && /^[\w:.+-]{4,120}$/.test(v[1]) ? v : null;
 };
 
@@ -32,14 +30,13 @@ export async function GET(req: NextRequest) {
         }
         const [field, value] = param;
 
-        const docs = await BkashApiLogModel.find({ [field]: value })
-            .sort({ ts: 1, _id: 1 }) // oldest first: the transaction reads grant → create → execute
-            .lean<Record<string, unknown>[]>();
-        const records = plainAll<BkashApiLog>(docs as unknown as Record<string, unknown>[]);
+        // Oldest first (grant → create → execute), plus the ORIGINAL grant/refresh response of
+        // any cached token these calls reused (bKash's 55-minute token reuse).
+        const { records, linkedTokenIssuers } = await findBkashLogsWithTokenOrigin(field, value);
 
         const filterLabel = `${field}=${value}`;
         if (req.nextUrl.searchParams.get("format") === "txt") {
-            const txt = formatBkashLogTxt(records, filterLabel);
+            const txt = formatBkashLogTxt(records, filterLabel, undefined, linkedTokenIssuers);
             return new NextResponse(txt, {
                 headers: {
                     "Content-Type": "text/plain; charset=utf-8",
@@ -48,7 +45,10 @@ export async function GET(req: NextRequest) {
                 },
             });
         }
-        return NextResponse.json({ filter: filterLabel, count: records.length, records }, { headers: { "Cache-Control": "no-store" } });
+        return NextResponse.json(
+            { filter: filterLabel, count: records.length, records, linkedTokenIssuers },
+            { headers: { "Cache-Control": "no-store" } }
+        );
     } catch (e) {
         return handleError(e);
     }

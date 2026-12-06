@@ -17,7 +17,9 @@ import path from "node:path";
 // "payer" covers payerAccount / payerReference (the customer's wallet number and the phone
 // we sent as payerReference — both personal data bKash QC must NOT receive in clear).
 // "username" is the merchant portal username (a phone number).
-const SENSITIVE_KEY = /passwo?rd|secret|token|authorization|signature|hash|pin|credential|app[-_]?key|payer|wallet|username/i;
+// "msisdn" / "phone" / "mobile" cover the customer's wallet number in any response field
+// (customerMsisdn, msisdn, payerMsisdn, customerPhone, mobileNumber, phone_number, …).
+const SENSITIVE_KEY = /passwo?rd|secret|token|authorization|signature|hash|pin|credential|app[-_]?key|payer|wallet|username|msisdn|phone|mobile/i;
 const REDACTED = "[REDACTED]";
 
 // URL query parameters that carry credentials/signatures — the values are stripped, the
@@ -82,6 +84,12 @@ export interface BkashCallCtx {
     bookingRef?: string; // booking code, when the caller knows it
     invoice?: string; // merchantInvoiceNumber of the attempt
     paymentId?: string; // bKash paymentID, when already known
+    /** Random issuance reference of the access token (never the token itself): set on the
+     *  grant/refresh call that issued it and on every call that used it, so the export can show
+     *  the ORIGINAL grant response next to a payment that reused the cached token. */
+    tokenRef?: string;
+    /** On a refresh call: the issuance reference of the token being replaced. */
+    parentTokenRef?: string;
 }
 
 const paymentIdOf = (body: unknown): string | undefined => {
@@ -123,6 +131,8 @@ async function persistBkashApiLog(e: BkashLogEvent, ctx: BkashCallCtx | undefine
             bookingRef: ctx?.bookingRef,
             invoice: ctx?.invoice,
             paymentId: ctx?.paymentId ?? paymentIdOf(e.body),
+            tokenRef: ctx?.tokenRef,
+            parentTokenRef: ctx?.parentTokenRef,
             body: maskPayload(e.body),
             message: e.message,
             ts: new Date().toISOString(),
@@ -142,6 +152,8 @@ export function logBkash(e: BkashLogEvent, baseUrl?: string, ctx?: BkashCallCtx)
         bookingRef: ctx?.bookingRef,
         invoice: ctx?.invoice,
         paymentId: ctx?.paymentId ?? paymentIdOf(e.body),
+        tokenRef: ctx?.tokenRef,
+        parentTokenRef: ctx?.parentTokenRef,
         headers: e.headers ? (maskPayload(e.headers) as Record<string, string>) : undefined,
         body: e.body === undefined ? undefined : maskPayload(e.body),
     });

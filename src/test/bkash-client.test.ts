@@ -15,7 +15,7 @@ const CANONICAL = {
     BKASH_BASE_URL: "https://tokenized.sandbox.bka.sh/v2/",
     BKASH_APP_KEY: "test-app-key",
     BKASH_APP_SECRET: "test-app-secret",
-    BKASH_USERNAME: "01770618567",
+    BKASH_USERNAME: "test-merchant-user",
     BKASH_PASSWORD: "test-password",
 };
 
@@ -23,7 +23,7 @@ const ALIASES = {
     BKASH_BASE_URL: "https://tokenized.sandbox.bka.sh/v2",
     BKASH_CHECKOUT_URL_APP_KEY: "alias-app-key",
     BKASH_CHECKOUT_URL_APP_SECRET: "alias-app-secret",
-    BKASH_CHECKOUT_URL_USER_NAME: "01770618567",
+    BKASH_CHECKOUT_URL_USER_NAME: "test-merchant-user",
     BKASH_CHECKOUT_URL_PASSWORD: "alias-password",
 };
 
@@ -76,7 +76,7 @@ describe("bKash client configuration", () => {
         grant();
         reply({ paymentId: "PID1", bkashURL: "https://sandbox.payment.bkash.com/?paymentId=PID1" });
         await bkashCreate({ amount: 500, invoice: "I", payerReference: "017", callbackURL: "https://x/cb" });
-        expect(call(0).headers).toMatchObject({ username: "01770618567", password: "alias-password" });
+        expect(call(0).headers).toMatchObject({ username: "test-merchant-user", password: "alias-password" });
         expect(call(0).body).toEqual({ app_key: "alias-app-key", app_secret: "alias-app-secret" });
     });
 });

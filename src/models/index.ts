@@ -402,6 +402,8 @@ const bkashApiLog = new Schema(
         bookingRef: String, // booking code, when the caller knows it
         invoice: String, // merchantInvoiceNumber of the attempt
         paymentId: String, // bKash paymentID, when known
+        tokenRef: String, // random access-token issuance ref (never the token): grant/refresh ↔ calls that used it
+        parentTokenRef: String, // refresh only: issuance ref of the token it replaced
         body: Schema.Types.Mixed, // sanitized response body (secrets redacted)
         message: String, // transport error text, when the call failed to reach bKash
         ts: { type: String, required: true }, // ISO timestamp of the response
@@ -412,4 +414,5 @@ bkashApiLog.index({ correlationId: 1, ts: 1 });
 bkashApiLog.index({ invoice: 1 });
 bkashApiLog.index({ paymentId: 1 });
 bkashApiLog.index({ bookingRef: 1 });
+bkashApiLog.index({ tokenRef: 1 });
 export const BkashApiLogModel = reg("BkashApiLog", bkashApiLog);

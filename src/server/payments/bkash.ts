@@ -13,6 +13,7 @@
 // Checkout URL credentials; the BKASH_CHECKOUT_URL_* spellings from the bKash team's
 // credential file are accepted as aliases.
 import "server-only";
+import { randomUUID } from "node:crypto";
 import { AppError } from "@/server/http";
 
 interface Config {
@@ -136,7 +137,9 @@ const TIMEOUT_MS = 30_000;
 const REFRESH_MARGIN_SEC = 300;
 
 const g = globalThis as unknown as {
-    __ktBkashToken?: { idToken: string; refreshToken?: string; expiresAt: number };
+    // tokenRef: a random issuance reference (NOT derived from the token) for the QC log only —
+    // it links each create/execute log to the grant/refresh response that issued its token.
+    __ktBkashToken?: { idToken: string; refreshToken?: string; expiresAt: number; tokenRef?: string };
     __ktBkashTokenInflight?: Promise<string>;
 };
 
@@ -193,13 +196,16 @@ async function grantToken(c: Config, ctx?: BkashCallCtx): Promise<{ idToken: str
 const cacheExpiry = (ttlSec: number) => Date.now() + Math.max(60, ttlSec - REFRESH_MARGIN_SEC) * 1000;
 
 async function refreshToken(c: Config, refreshToken: string, ctx?: BkashCallCtx): Promise<string | null> {
+    // Log-only: the refreshed token gets its own issuance ref, chained to the one it replaces.
+    const tokenRef = randomUUID();
+    const parentTokenRef = g.__ktBkashToken?.tokenRef;
     try {
         const { json } = await post(
             `${c.baseUrl}/tokenized-checkout/auth/refresh-token`,
             { app_key: c.appKey, app_secret: c.appSecret, refresh_token: refreshToken },
             { username: c.username, password: c.password },
             c.baseUrl,
-            ctx
+            { ...ctx, tokenRef, parentTokenRef }
         );
         const idToken = str(json.id_token);
         if (!idToken) return null;
@@ -208,6 +214,7 @@ async function refreshToken(c: Config, refreshToken: string, ctx?: BkashCallCtx)
             idToken,
             refreshToken: str(json.refresh_token) ?? refreshToken,
             expiresAt: cacheExpiry(ttl),
+            tokenRef,
         };
         return idToken;
     } catch {
@@ -228,8 +235,9 @@ async function obtain(c: Config, force: boolean, ctx?: BkashCallCtx): Promise<st
         if (t) return t;
     }
 
-    const { idToken, refreshToken: rt, ttlSec } = await grantToken(c, ctx);
-    g.__ktBkashToken = { idToken, refreshToken: rt, expiresAt: cacheExpiry(ttlSec) };
+    const tokenRef = randomUUID(); // log-only issuance reference (see __ktBkashToken)
+    const { idToken, refreshToken: rt, ttlSec } = await grantToken(c, { ...ctx, tokenRef });
+    g.__ktBkashToken = { idToken, refreshToken: rt, expiresAt: cacheExpiry(ttlSec), tokenRef };
     return idToken;
 }
 
@@ -247,7 +255,10 @@ function token(c: Config, force = false, ctx?: BkashCallCtx): Promise<string> {
 async function authed(c: Config, path: string, body: unknown, ctx?: BkashCallCtx): Promise<Record<string, unknown>> {
     for (let attempt = 0; attempt < 2; attempt++) {
         const t = await token(c, attempt === 1, ctx); // second try forces a fresh grant
-        const r = await post(`${c.baseUrl}${path}`, body, { Authorization: t, "X-App-Key": c.appKey }, c.baseUrl, ctx);
+        // Tag the log with the issuance ref of the token actually used (cached or fresh).
+        const cached = g.__ktBkashToken;
+        const tokenRef = cached?.idToken === t ? cached.tokenRef : undefined;
+        const r = await post(`${c.baseUrl}${path}`, body, { Authorization: t, "X-App-Key": c.appKey }, c.baseUrl, { ...ctx, tokenRef });
         if (r.status !== 401 && r.status !== 403) return r.json;
     }
     throw new Error("bKash rejected the access token");

@@ -11,6 +11,8 @@ export interface BkashApiLog {
     bookingRef?: string;
     invoice?: string;
     paymentId?: string;
+    tokenRef?: string; // random access-token issuance ref (never the token itself)
+    parentTokenRef?: string; // refresh only: the ref of the token it replaced
     body?: unknown; // sanitized response body (secrets redacted)
     message?: string; // transport error text
     ts: string; // ISO timestamp of the response

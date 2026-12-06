@@ -198,7 +198,7 @@ describe("QC log masking", () => {
     it("redacts credentials, tokens, signatures and payer data; keeps correlation IDs readable", async () => {
         const { maskPayload } = await import("@/server/payments/bkashLog");
         const masked = maskPayload({
-            username: "01770618567",
+            username: "test-merchant-user",
             password: "secret-pass",
             app_key: "k",
             app_secret: "s",

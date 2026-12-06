@@ -9,6 +9,7 @@ import { BkashApiLogModel } from "@/models";
 import { bkashCreate, bkashExecute, bkashRefund, bkashRefundStatus } from "@/server/payments/bkash";
 import { awaitBkashApiLogWrites } from "@/server/payments/bkashLog";
 import { formatBkashLogTxt } from "@/server/payments/bkashLogExport";
+import { findBkashLogsWithTokenOrigin } from "@/server/payments/bkashLogQuery";
 import type { BkashApiLog } from "@/server/payments/bkashLogTypes";
 import { resetDb, startDb, stopDb } from "./helpers";
 
@@ -242,6 +243,98 @@ describe("bkash_api_logs persistence", () => {
         expect(ops[1]).toContain("payment/create");
         expect(ops[2]).toContain("payment/execute");
         expect(new Set(linked.map((r) => r.correlationId))).toEqual(new Set(["corr-LINKED"]));
+    });
+});
+
+describe("Grant Token linkage across the 55-minute token reuse", () => {
+    const ctxB = { correlationId: "corr-TX2", bookingRef: "KT-TEST02" };
+    /** Second payment on the still-cached token: create + execute only, no grant call. */
+    async function runSecondTransaction() {
+        const created = await bkashCreate(
+            { amount: 200, invoice: "KTTEST02", payerReference: "01722222222", callbackURL: "http://localhost:3000/api/payments/bkash/callback" },
+            ctxB
+        );
+        await bkashExecute(created.paymentId, { ...ctxB, invoice: "KTTEST02" });
+        await awaitBkashApiLogWrites();
+    }
+
+    it("reuses the cached token (one grant for two payments) and tags every call with its issuance ref", async () => {
+        await runTransaction("corr-TX1");
+        await runSecondTransaction();
+        const grants = await getLogs(GRANT);
+        expect(grants).toHaveLength(1); // token reuse unchanged: the second payment did NOT re-grant
+        const ref = grants[0].tokenRef;
+        expect(ref).toMatch(/^[0-9a-f-]{36}$/);
+        const usedIt = await getLogs({ operation: /payment\/(create|execute)/ });
+        expect(usedIt).toHaveLength(4);
+        for (const r of usedIt) expect(r.tokenRef).toBe(ref);
+        expect(await getLogs({ correlationId: "corr-TX2", ...GRANT })).toHaveLength(0);
+        // The issuance ref is a random reference, never the token itself.
+        expect(ref).not.toContain(ID_TOKEN);
+    });
+
+    it("the reused payment's export includes the ORIGINAL grant response, plus its own create and execute", async () => {
+        await runTransaction("corr-TX1");
+        await runSecondTransaction();
+        for (const [field, value] of [["correlationId", "corr-TX2"], ["invoice", "KTTEST02"]] as const) {
+            const { records, linkedTokenIssuers } = await findBkashLogsWithTokenOrigin(field, value);
+            expect(records.map((r) => r.operation.replace(/^.*tokenized-checkout\//, ""))).toEqual(["payment/create", "payment/execute"]);
+            expect(linkedTokenIssuers).toHaveLength(1);
+            expect(linkedTokenIssuers[0]).toMatchObject({ correlationId: "corr-TX1", ok: true, httpStatus: 200 });
+            expect(linkedTokenIssuers[0].operation).toMatch(/grant-token/);
+
+            const txt = formatBkashLogTxt(records, `${field}=${value}`, "2026-12-06T00:00:00.000Z", linkedTokenIssuers);
+            const at = ["1. GRANT TOKEN API RESPONSE", "2. CREATE PAYMENT API RESPONSE", "3. EXECUTE PAYMENT API RESPONSE"].map((t) => txt.indexOf(t));
+            expect(at.every((i) => i >= 0)).toBe(true);
+            expect([...at].sort((a, b) => a - b)).toEqual(at);
+            expect(txt).toContain("ORIGINAL GRANT TOKEN API RESPONSE — called earlier (correlationId corr-TX1)");
+            expect(txt).toContain("REUSED cached token (bKash 55-minute reuse)");
+            expect(txt).toContain('"statusMessage": "Success"'); // the actual grant response body
+            expect(txt).toContain('"expires_in": 3600');
+            expect(txt).toContain('"transactionStatus": "Completed"'); // the actual execute body
+            expect(txt).not.toContain(ID_TOKEN);
+            expect(txt).not.toContain(REFRESH_TOKEN);
+            expect(txt).not.toContain(APP_SECRET);
+            expect(txt).not.toContain(APP_KEY);
+            expect(txt).not.toContain("01722222222"); // payerReference (customer phone)
+        }
+    });
+
+    it("the transaction that obtained the token shows its grant as obtained during this transaction, with nothing linked", async () => {
+        await runTransaction("corr-TX1");
+        const { records, linkedTokenIssuers } = await findBkashLogsWithTokenOrigin("correlationId", "corr-TX1");
+        expect(records).toHaveLength(3);
+        expect(linkedTokenIssuers).toHaveLength(0);
+        const txt = formatBkashLogTxt(records, "correlationId=corr-TX1", undefined, linkedTokenIssuers);
+        expect(txt).toContain("token obtained during this transaction");
+        expect(txt).not.toContain("ORIGINAL GRANT TOKEN");
+    });
+
+    it("after a refresh, links the refresh response AND the grant that started the chain", async () => {
+        await runTransaction("corr-TX1");
+        // Age the cached token past its ~55-minute reuse window: the client refreshes it.
+        const g = globalThis as unknown as { __ktBkashToken?: { expiresAt: number } };
+        g.__ktBkashToken!.expiresAt = Date.now() - 1;
+        vi.mocked(fetchMock).mockImplementation(async (input: unknown) => {
+            const path = new URL(String(input instanceof Request ? input.url : input)).pathname;
+            const body = path.includes("refresh-token")
+                ? { id_token: "RAW.REFRESHED.IDTOKEN", refresh_token: REFRESH_TOKEN, expires_in: 3600, statusCode: "0000", statusMessage: "Success" }
+                : path.includes("payment/create") ? createBody : executeBody;
+            return new Response(JSON.stringify(body), { status: 200 });
+        });
+        await runSecondTransaction();
+
+        const { records, linkedTokenIssuers } = await findBkashLogsWithTokenOrigin("invoice", "KTTEST02");
+        // The refresh ran under the second payment's context, so it is one of its own records.
+        expect(records.map((r) => r.operation.replace(/^.*tokenized-checkout\//, ""))).toEqual(
+            ["auth/refresh-token", "payment/create", "payment/execute"]
+        );
+        expect(linkedTokenIssuers).toHaveLength(1);
+        expect(linkedTokenIssuers[0].operation).toMatch(/grant-token/);
+        const txt = formatBkashLogTxt(records, "invoice=KTTEST02", undefined, linkedTokenIssuers);
+        expect(txt).toContain("1. GRANT TOKEN API RESPONSE");
+        expect(txt).not.toContain("RAW.REFRESHED.IDTOKEN");
+        expect(txt).not.toContain(ID_TOKEN);
     });
 });
 
