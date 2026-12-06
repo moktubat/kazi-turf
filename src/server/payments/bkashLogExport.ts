@@ -8,10 +8,12 @@ const SECTION_TITLE: [RegExp, string][] = [
     [/auth\/grant-token/, "GRANT TOKEN API RESPONSE"],
     [/payment\/create/, "CREATE PAYMENT API RESPONSE"],
     [/payment\/execute/, "EXECUTE PAYMENT API RESPONSE"],
+    [/refund\/payment\/transaction/, "REFUND API RESPONSE"],
+    [/refund\/payment\/status/, "REFUND STATUS API RESPONSE"],
 ];
-const OTHER_TITLE = "OTHER bKash API CALLS (refresh / query / refund)";
+const OTHER_TITLE = "OTHER bKash API CALLS (refresh / query)";
 
-/** Ordered the way the bKash team reads a transaction: grant → create → execute → rest. */
+/** Ordered the way the bKash team reads a transaction: grant → create → execute → refund → refund status → rest. */
 export function groupBkashLogSections(records: BkashApiLog[]): { title: string; records: BkashApiLog[] }[] {
     const sections = new Map<string, BkashApiLog[]>();
     const push = (title: string, r: BkashApiLog) => {

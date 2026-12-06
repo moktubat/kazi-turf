@@ -6,7 +6,7 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { BkashApiLogModel } from "@/models";
-import { bkashCreate, bkashExecute } from "@/server/payments/bkash";
+import { bkashCreate, bkashExecute, bkashRefund, bkashRefundStatus } from "@/server/payments/bkash";
 import { awaitBkashApiLogWrites } from "@/server/payments/bkashLog";
 import { formatBkashLogTxt } from "@/server/payments/bkashLogExport";
 import type { BkashApiLog } from "@/server/payments/bkashLogTypes";
@@ -257,6 +257,113 @@ describe("bkash-sandbox-transaction-log.txt export", () => {
         expect(txt).toContain('"transactionStatus": "Completed"');
         expect(txt).toContain("[REDACTED]");
         expect(txt).not.toContain(ID_TOKEN);
+        expect(txt).not.toContain(APP_SECRET);
+    });
+});
+// Refund / refund-status API logging. The real client runs against the mocked network.
+// Partial refund: ৳100 of ৳200 — the owner-approved 50% tier. NOTE: the official V2 spec PDF is
+// not in this repo, so these bodies mirror the fields the existing parser (parseRefund) reads and
+// the existing fixture in bkash-token.test.ts — they are NOT verified against the spec; the
+// refund-STATUS shape in particular must be confirmed in a real sandbox run.
+const refundBody = {
+    originalTrxId: "TRX9Z8Y7X6W",
+    refundTrxId: "RFTRX0001",
+    refundTransactionStatus: "Completed",
+    originalTrxAmount: "200",
+    refundAmount: "100.00",
+    currency: "BDT",
+    completedTime: "2026-12-06T11:00:00:000 GMT+0600",
+};
+
+/** Answers refund paths with the given body/status; everything else as the default mock does. */
+const answerRefunds = (refund: unknown, httpStatus = 200) =>
+    vi.mocked(fetchMock).mockImplementation(async (input: unknown) => {
+        const path = new URL(String(input instanceof Request ? input.url : input)).pathname;
+        if (path.includes("/refund/")) return new Response(JSON.stringify(refund), { status: httpStatus });
+        const body = path.includes("grant-token") ? grantBody : path.includes("payment/create") ? createBody : executeBody;
+        return new Response(JSON.stringify(body), { status: 200 });
+    });
+
+const REFUND = { operation: /refund\/payment\/transaction/ };
+const refundCtx = (correlationId: string) => ({ correlationId, bookingRef: "KT-TEST01", invoice: "KTTEST01", paymentId: "PID1001" });
+
+describe("refund API logging", () => {
+    it("A: persists refund + refund-status under the original payment's correlation id, exactly once each", async () => {
+        answerRefunds(refundBody);
+        await runTransaction("corr-REFUND"); // grant → create → execute (token is then cached)
+        const r = await bkashRefund(
+            { paymentId: "PID1001", trxId: "TRX9Z8Y7X6W", amount: 100, reason: "Cancelled booking", sku: "KAZI-KT-TEST01" },
+            refundCtx("corr-REFUND")
+        );
+        const s = await bkashRefundStatus("PID1001", "TRX9Z8Y7X6W", refundCtx("corr-REFUND"));
+        await awaitBkashApiLogWrites();
+        expect(r).toMatchObject({ state: "COMPLETED", refundTrxId: "RFTRX0001", refundAmount: 100, originalTrxAmount: 200 });
+        expect(s.state).toBe("COMPLETED");
+
+        // Order-insensitive: persistence is fire-and-forget and `ts` is stamped at write time,
+        // so write order is not guaranteed. Sorted equality still proves exactly-once-each.
+        // (Reading order for the bKash team comes from the TXT section grouping — test D.)
+        const linked = await getLogs({ correlationId: "corr-REFUND" });
+        const ops = linked.map((l) => l.operation.replace(/^.*tokenized-checkout\//, "")).sort();
+        expect(ops).toEqual(
+            ["auth/grant-token", "payment/create", "payment/execute", "refund/payment/status", "refund/payment/transaction"].sort()
+        );
+        const refund = linked.find((l) => /refund\/payment\/transaction/.test(l.operation))!;
+        const status = linked.find((l) => /refund\/payment\/status/.test(l.operation))!;
+        for (const rec of [refund, status]) {
+            expect(rec).toMatchObject({ ok: true, httpStatus: 200, invoice: "KTTEST01", paymentId: "PID1001", bookingRef: "KT-TEST01" });
+        }
+        expect(refund.body).toMatchObject({ refundTrxId: "RFTRX0001", refundTransactionStatus: "Completed", refundAmount: "100.00" });
+        expect(await getLogs({ invoice: "KTTEST01", operation: /refund/ })).toHaveLength(2); // invoice export finds them
+        expect(await getLogs({ correlationId: "unattributed" })).toHaveLength(0);
+    });
+
+    it("B: without ctx, a refund log stays unattributed but keeps the bKash paymentID", async () => {
+        answerRefunds(refundBody);
+        await bkashRefund({ paymentId: "PID-NOCTX", trxId: "T1", amount: 200, reason: "x", sku: "s" });
+        await awaitBkashApiLogWrites();
+        const refunds = await getLogs(REFUND);
+        expect(refunds).toHaveLength(1);
+        expect(refunds[0].paymentId).toBe("PID-NOCTX"); // the refund response itself carries no paymentId
+        expect(refunds[0].correlationId).toBe("unattributed");
+    });
+
+    it("C: logs a rejected (non-2xx) refund response as a failure; the result stays UNKNOWN", async () => {
+        // Same error fixture as bkash-token.test.ts — not a spec-verified code.
+        answerRefunds({ externalCode: "1024", errorMessageEn: "Refund amount exceeds the refundable amount" }, 400);
+        const r = await bkashRefund(
+            { paymentId: "PID1001", trxId: "TRX9Z8Y7X6W", amount: 999, reason: "x", sku: "s" },
+            refundCtx("corr-REFUND-FAIL")
+        );
+        await awaitBkashApiLogWrites();
+        expect(r.state).toBe("UNKNOWN"); // existing contract: no refundTransactionStatus → not definitive
+        // Filter by operation: the cold cache also logs a grant under this correlation id.
+        const refunds = await getLogs({ ...REFUND, correlationId: "corr-REFUND-FAIL" });
+        expect(refunds).toHaveLength(1);
+        expect(refunds[0]).toMatchObject({ event: "response", ok: false, httpStatus: 400 });
+        expect(refunds[0].body).toMatchObject({ externalCode: "1024" });
+    });
+
+    it("D: exports refund (4) and refund status (5) after the three payment sections", async () => {
+        answerRefunds(refundBody);
+        await runTransaction("corr-REFUND-TXT");
+        await bkashRefund({ paymentId: "PID1001", trxId: "TRX9Z8Y7X6W", amount: 100, reason: "x", sku: "s" }, refundCtx("corr-REFUND-TXT"));
+        await bkashRefundStatus("PID1001", "TRX9Z8Y7X6W", refundCtx("corr-REFUND-TXT"));
+        await awaitBkashApiLogWrites();
+        const txt = formatBkashLogTxt(await getLogs({ correlationId: "corr-REFUND-TXT" }), "correlationId=corr-REFUND-TXT");
+        const at = [
+            "1. GRANT TOKEN API RESPONSE",
+            "2. CREATE PAYMENT API RESPONSE",
+            "3. EXECUTE PAYMENT API RESPONSE",
+            "4. REFUND API RESPONSE",
+            "5. REFUND STATUS API RESPONSE",
+        ].map((t) => txt.indexOf(t));
+        expect(at.every((i) => i >= 0)).toBe(true);
+        expect([...at].sort((a, b) => a - b)).toEqual(at);
+        expect(txt).not.toContain("OTHER bKash API CALLS");
+        expect(txt).toContain('"refundTrxId": "RFTRX0001"');
+        expect(txt).not.toContain(ID_TOKEN);
+        expect(txt).not.toContain(REFRESH_TOKEN);
         expect(txt).not.toContain(APP_SECRET);
     });
 });

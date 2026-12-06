@@ -19,10 +19,29 @@ import { AppError } from "@/server/http";
 import type { Booking } from "@/types/booking";
 import type { Payment, RefundRecord } from "@/types/ops";
 import { bkashRefund, bkashRefundStatus } from "@/server/payments/bkash";
+import type { BkashCallCtx } from "@/server/payments/bkashLog";
 import { calculateRefund, type RefundCalc } from "@/lib/refund-policy";
 
 const REFUNDABLE = new Set(["REFUND_PENDING", "REFUNDED"]);
 const sku = (code: string) => `KAZI-${code}`;
+
+/**
+ * Log context for the refund / refund-status API calls: the SAME correlation id as the original
+ * payment attempt (our Payment UUID, used by start.ts / settle.ts), plus its invoice and bKash
+ * paymentID — so the Super-Admin export by correlationId, invoice or paymentId shows the
+ * refund next to the grant/create/execute of the transaction it refunds. Logging only.
+ */
+async function refundLogCtx(r: RefundRecord): Promise<BkashCallCtx> {
+    const original = r.paymentId
+        ? await PaymentModel.findOne({ id: r.paymentId }, { invoice: 1 }).lean<{ invoice?: string }>()
+        : null;
+    return {
+        correlationId: r.paymentId ?? undefined,
+        bookingRef: r.bookingCode,
+        invoice: original?.invoice ?? undefined,
+        paymentId: r.providerPaymentId ?? undefined,
+    };
+}
 
 /** The audit context frozen when a review opens (slot times, request time, money received). */
 async function refundContext(code: string, now: Date) {
@@ -266,6 +285,9 @@ export async function executeBkashRefund(
         throw new AppError("NOT_EXECUTABLE", "The bKash payment/trx references are missing on this record.", 409);
     }
 
+    // Resolved BEFORE the claim: a failing lookup must never leave the record in PROCESSING.
+    const logCtx = await refundLogCtx(current);
+
     const claimed = await RefundRecordModel.findOneAndUpdate(
         { id: recordId, status: { $in: ["APPROVED", "FAILED"] } },
         { $set: { status: "PROCESSING", method: "BKASH_API", lastError: null } },
@@ -289,7 +311,7 @@ export async function executeBkashRefund(
             amount: current.approvedAmount ?? 0,
             reason: request.reason,
             sku: request.sku,
-        });
+        }, logCtx);
     } catch (e) {
         const message = e instanceof Error ? e.message : "bKash refund call failed";
         // Network/transport failure: outcome unknown. Stays PROCESSING — check with the
@@ -380,7 +402,7 @@ export async function refreshBkashRefundStatus(
     if (current.status !== "PROCESSING") {
         throw new AppError("NOT_PENDING", "Only a refund in PROCESSING has a status to check.", 409);
     }
-    const outcome = await bkashRefundStatus(current.providerPaymentId!, current.providerTrxId!);
+    const outcome = await bkashRefundStatus(current.providerPaymentId!, current.providerTrxId!, await refundLogCtx(current));
     if (outcome.state === "COMPLETED") {
         const done = await RefundRecordModel.findOneAndUpdate(
             { id: recordId, status: "PROCESSING" },

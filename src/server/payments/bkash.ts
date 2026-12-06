@@ -354,14 +354,17 @@ function parseRefund(json: Record<string, unknown>): BkashRefundResult {
     };
 }
 
-/** Partial/full refund against an executed payment. `trxId` is the ORIGINAL transaction's trxID. */
+/** Partial/full refund against an executed payment. `trxId` is the ORIGINAL transaction's trxID.
+ *  `ctx` (optional) tags the refund API log (bkash_api_logs) with the ORIGINAL payment's
+ *  correlation id, so one export shows grant → create → execute → refund together. The refund
+ *  response carries no paymentId, so the bKash paymentID is always set on the ctx here. */
 export async function bkashRefund(p: {
     paymentId: string;
     trxId: string;
     amount: number;
     reason: string;
     sku: string;
-}): Promise<BkashRefundResult> {
+}, ctx?: BkashCallCtx): Promise<BkashRefundResult> {
     const c = need();
     return parseRefund(
         await authed(c, "/tokenized-checkout/refund/payment/transaction", {
@@ -370,12 +373,14 @@ export async function bkashRefund(p: {
             trxId: p.trxId,
             reason: p.reason,
             sku: p.sku,
-        })
+        }, { ...ctx, paymentId: ctx?.paymentId ?? p.paymentId })
     );
 }
 
 /** Where a refund stands. Resolves an UNKNOWN outcome (timeout) without re-attempting the refund. */
-export async function bkashRefundStatus(paymentId: string, trxId: string): Promise<BkashRefundResult> {
+export async function bkashRefundStatus(paymentId: string, trxId: string, ctx?: BkashCallCtx): Promise<BkashRefundResult> {
     const c = need();
-    return parseRefund(await authed(c, "/tokenized-checkout/refund/payment/status", { paymentId, trxId }));
+    return parseRefund(
+        await authed(c, "/tokenized-checkout/refund/payment/status", { paymentId, trxId }, { ...ctx, paymentId: ctx?.paymentId ?? paymentId })
+    );
 }

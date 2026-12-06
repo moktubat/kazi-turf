@@ -285,6 +285,62 @@ describe("optional bKash API refund (explicit admin action only)", () => {
         expect(results.filter((r) => r.status === "rejected")).toHaveLength(1);
         expect((await RefundRecordModel.findOne({ id: record.id }).lean<RefundRecord>())?.status).toBe("COMPLETED");
     });
+
+    // The API log context must point at the ORIGINAL payment attempt (same correlation id as its
+    // grant/create/execute logs), read from the database — not invented by the caller.
+    const originalCtx = async (b: Awaited<ReturnType<typeof refundPendingBooking>>) => {
+        const p = plain<Payment>(await PaymentModel.findOne({ id: b.payment.id }).lean());
+        expect(p.invoice).toBeTruthy();
+        return { correlationId: p.id, bookingRef: b.code, invoice: p.invoice, paymentId: p.providerPaymentId };
+    };
+
+    it("E: the refund call carries the ORIGINAL payment's log context", async () => {
+        const b = await refundPendingBooking();
+        const record = await openRefundReview(b.adminUser, b.code);
+        await approve(record.id, b.payment.amount, b.adminUser);
+        vi.mocked(bkashRefund).mockResolvedValue(refundDto());
+
+        await executeBkashRefund(b.adminUser, record.id, { reason: "Cancelled booking" });
+
+        expect(bkashRefund).toHaveBeenCalledTimes(1);
+        const expected = await originalCtx(b);
+        expect(expected.paymentId).toBe("PID1");
+        expect(vi.mocked(bkashRefund).mock.calls[0][1]).toEqual(expected);
+    });
+
+    it("F: the refund-status check carries the same original payment context", async () => {
+        const b = await refundPendingBooking();
+        const record = await openRefundReview(b.adminUser, b.code);
+        await approve(record.id, b.payment.amount, b.adminUser);
+        vi.mocked(bkashRefund).mockRejectedValue(new Error("fetch failed")); // outcome unknown → PROCESSING
+        await expect(executeBkashRefund(b.adminUser, record.id, { reason: "x" })).rejects.toThrow(/bKash did not answer/);
+
+        vi.mocked(bkashRefundStatus).mockResolvedValue(refundDto());
+        await refreshBkashRefundStatus(b.adminUser, record.id);
+
+        expect(bkashRefundStatus).toHaveBeenCalledTimes(1);
+        const expected = await originalCtx(b);
+        const [pid, trx, ctx] = vi.mocked(bkashRefundStatus).mock.calls[0];
+        expect([pid, trx]).toEqual(["PID1", "TRX1"]);
+        expect(ctx).toEqual(expected);
+        expect(vi.mocked(bkashRefund).mock.calls[0][1]).toEqual(expected); // same context on both calls
+    });
+
+    it("G: a partial (50%) refund sends exactly the approved half", async () => {
+        const b = await refundPendingBooking();
+        const record = await openRefundReview(b.adminUser, b.code);
+        const half = b.payment.amount / 2;
+        await approve(record.id, half, b.adminUser);
+        vi.mocked(bkashRefund).mockResolvedValue(refundDto({ refundAmount: half }));
+
+        const completed = await executeBkashRefund(b.adminUser, record.id, { reason: "Late cancellation" });
+
+        expect(vi.mocked(bkashRefund).mock.calls[0][0]).toMatchObject({ paymentId: "PID1", trxId: "TRX1", amount: half });
+        expect(completed.status).toBe("COMPLETED");
+        expect(completed.approvedAmount).toBe(half);
+        expect(completed.bkashRequest).toMatchObject({ refundAmount: half.toFixed(2) });
+        expect((await getBooking(b.code)).paymentStatus).toBe("REFUNDED");
+    });
 });
 
 describe("audit trail", () => {
