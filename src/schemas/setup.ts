@@ -43,6 +43,15 @@ const advancePercentField = z
     .min(0, "At least 0%")
     .max(100, "At most 100%");
 
+// Fixed-amount advance: whole taka, 0 or more (0 = no advance). Capped at the booking's
+// payable total when applied. Optional for the same reason as the percentage.
+const advanceTypeField = z.enum(["PERCENT", "FIXED"]);
+const advanceFixedField = z
+    .number({ error: "Enter a whole taka amount, 0 or more" })
+    .int("Enter a whole taka amount, 0 or more")
+    .min(0, "At least ৳0")
+    .max(1_000_000, "At most ৳1,000,000");
+
 /* ---------- Branch ---------- */
 const branchBase = z.object({
     name: z.string().trim().min(2, "Enter a name").max(60, "Too long"),
@@ -65,6 +74,18 @@ const branchBase = z.object({
             active: z.boolean(),
             advancePercent: advancePercentField.optional(),
             nightAdvancePercent: advancePercentField.optional(),
+            advanceType: advanceTypeField.optional(),
+            advanceFixedAmount: advanceFixedField.optional(),
+            nightAdvanceType: advanceTypeField.optional(),
+            nightAdvanceFixedAmount: advanceFixedField.optional(),
+        })
+        .superRefine((s, ctx) => {
+            if (s.advanceType === "FIXED" && s.advanceFixedAmount === undefined) {
+                ctx.addIssue({ code: "custom", path: ["advanceFixedAmount"], message: "Enter the fixed amount" });
+            }
+            if (s.nightAdvanceType === "FIXED" && s.nightAdvanceFixedAmount === undefined) {
+                ctx.addIssue({ code: "custom", path: ["nightAdvanceFixedAmount"], message: "Enter the fixed amount" });
+            }
         })
     ).max(10, "At most 10 sports"),
 });

@@ -2,7 +2,7 @@ import { branches } from "@/data/branches";
 import { pitches } from "@/data/pitches";
 import { priceAdjustments, pricingRules } from "@/data/pricing";
 import { policies } from "@/data/site";
-import { advanceAmount, advancePercentAt, sportAdvance, sportConfigFor, type SportAdvance } from "@/lib/advance";
+import { advanceDue, advanceRuleAt, sportAdvance, sportConfigFor, type AdvanceType, type SportAdvance } from "@/lib/advance";
 import { adjustmentCovers, applyDiscount, priceWithTemporary, vatTotals } from "@/lib/pricing";
 import { dhakaParts, toMinutes } from "@/lib/time";
 import { AppError } from "@/server/http";
@@ -77,7 +77,12 @@ export interface Quote {
     total: number;
     advance: number;
     balance: number;
+    /** The percentage applied (PERCENT mode); 0 when a fixed amount applies. */
     advancePercent: number;
+    /** How the advance was worked out for this booking's period (day / night). */
+    advanceType: AdvanceType;
+    /** The configured fixed amount (FIXED mode, before capping at the total); null otherwise. */
+    advanceFixedAmount: number | null;
     vatRatePercent: number | null;
     vatMode: "inclusive" | "exclusive";
 }
@@ -119,11 +124,12 @@ export function quote(pitchId: string, cellStarts: Date[]): Quote {
     const { vat, total } = vatTotals(subtotal, vatRatePercent, vatMode);
 
     // --- Sport-wise, time-based advance: the pitch's sport sets its own day (6 AM–12 AM)
-    // and night (12 AM–6 AM) percentage, any whole 0–100. 0% = no advance (৳0); any other
-    // percentage never rounds down to ৳0 (see advanceAmount).
+    // and night (12 AM–6 AM) advance: a whole percentage 0–100, or a fixed taka amount.
+    // 0% / ৳0 = no advance (৳0); any other percentage never rounds down to ৳0 (see
+    // advanceAmount); a fixed amount is capped at the payable total (see advanceDue).
     const { minutes: startMinutes } = dhakaParts(cellStarts[0]);
-    const effectiveAdvancePercent = advancePercentAt(advanceForPitch(pitchId), startMinutes);
-    const advance = advanceAmount(total, effectiveAdvancePercent);
+    const rule = advanceRuleAt(advanceForPitch(pitchId), startMinutes);
+    const advance = advanceDue(total, rule);
     const balance = total - advance;
     if (![subtotal, vat, total, advance, balance].every(Number.isFinite)) {
         throw new AppError("NO_RATE_FOR_SLOT", "We could not price this slot. Pick another time.", 400);
@@ -137,7 +143,9 @@ export function quote(pitchId: string, cellStarts: Date[]): Quote {
         total,
         advance,
         balance,
-        advancePercent: effectiveAdvancePercent,
+        advancePercent: rule.type === "PERCENT" ? rule.value : 0,
+        advanceType: rule.type,
+        advanceFixedAmount: rule.type === "FIXED" ? rule.value : null,
         vatRatePercent: vatRatePercent ?? null,
         vatMode,
     };

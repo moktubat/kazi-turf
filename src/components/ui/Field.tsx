@@ -96,7 +96,7 @@ export const Select = forwardRef<
                     id={fid}
                     aria-invalid={!!error}
                     aria-describedby={describedBy(fid, error, hint)}
-                    className={cn(control, icon && "pl-10", error ? "border-booked" : "border-evergreen/20", className)}
+                    className={cn(control, "pr-9", icon && "pl-10", error ? "border-booked" : "border-evergreen/20", className)}
                     {...rest}
                 >
                     {children}

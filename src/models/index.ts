@@ -80,6 +80,10 @@ const booking = new Schema(
         advanceAmount: Number,
         balanceAmount: Number,
         advancePercentSnapshot: Number,
+        // Set only when the sport used a fixed-amount advance (absent = percentage,
+        // which includes every booking made before fixed amounts existed).
+        advanceTypeSnapshot: { type: String, enum: ["PERCENT", "FIXED"], required: false },
+        advanceFixedSnapshot: { type: Number, required: false },
         vatRatePercentSnapshot: { type: Number, default: null },
         source: { type: String, enum: ["online", "counter"], required: true },
         holdExpiresAt: String,

@@ -12,7 +12,15 @@ import { ImageUpload } from "./ImageUpload";
 import { useRouter } from "next/navigation";
 import { SideSheet } from "@/components/ui/SideSheet";
 import { api, ApiError } from "@/lib/api";
-import { DAY_WINDOW_LABEL, NIGHT_WINDOW_LABEL, isValidAdvancePercent, type SportAdvance } from "@/lib/advance";
+import {
+    DAY_WINDOW_LABEL,
+    NIGHT_WINDOW_LABEL,
+    isValidAdvanceFixed,
+    isValidAdvancePercent,
+    type AdvanceType,
+    type SportAdvance,
+} from "@/lib/advance";
+import type { SportConfig as SavedSportConfig } from "@/types";
 
 interface SportConfig {
     id: string;
@@ -22,10 +30,30 @@ interface SportConfig {
     // Kept as typed text so a half-typed number is not lost; checked on save.
     advancePercent: string;
     nightAdvancePercent: string;
+    // Percentage or fixed taka amount, per period.
+    advanceType: AdvanceType;
+    advanceFixedAmount: string;
+    nightAdvanceType: AdvanceType;
+    nightAdvanceFixedAmount: string;
 }
 
 const ADVANCE_ERROR = "Enter a whole number from 0 to 100";
+const FIXED_ERROR = "Enter a whole taka amount, 0 or more";
 const advanceNum = (s: string) => (s.trim() === "" ? NaN : Number(s));
+
+/** The saved mode for one period: FIXED only when a valid amount is saved with it. */
+function savedType(type: AdvanceType | undefined, amount: number | undefined): AdvanceType {
+    return type === "FIXED" && isValidAdvanceFixed(amount) ? "FIXED" : "PERCENT";
+}
+
+function advanceFormFields(sc: SavedSportConfig) {
+    return {
+        advanceType: savedType(sc.advanceType, sc.advanceFixedAmount),
+        advanceFixedAmount: isValidAdvanceFixed(sc.advanceFixedAmount) ? String(sc.advanceFixedAmount) : "",
+        nightAdvanceType: savedType(sc.nightAdvanceType, sc.nightAdvanceFixedAmount),
+        nightAdvanceFixedAmount: isValidAdvanceFixed(sc.nightAdvanceFixedAmount) ? String(sc.nightAdvanceFixedAmount) : "",
+    };
+}
 
 interface FormState {
     name: string;
@@ -74,6 +102,7 @@ function buildVenueFormState(venue: Branch, defaultAdvance: SportAdvance): FormS
             active: sc.active ?? true,
             advancePercent: String(sc.advancePercent ?? defaultAdvance.advancePercent),
             nightAdvancePercent: String(sc.nightAdvancePercent ?? defaultAdvance.nightAdvancePercent),
+            ...advanceFormFields(sc),
         })),
     };
 }
@@ -128,6 +157,10 @@ function VenueForm({ venue, defaultAdvance }: { venue: Branch; defaultAdvance: S
                     active: true,
                     advancePercent: String(defaultAdvance.advancePercent),
                     nightAdvancePercent: String(defaultAdvance.nightAdvancePercent),
+                    advanceType: "PERCENT",
+                    advanceFixedAmount: "",
+                    nightAdvanceType: "PERCENT",
+                    nightAdvanceFixedAmount: "",
                 },
             ],
         }));
@@ -211,23 +244,47 @@ function VenueForm({ venue, defaultAdvance }: { venue: Branch; defaultAdvance: S
 
         const named = f.sportConfigs.filter((sc) => sc.name.trim().length > 0);
 
-        // Each sport's own advance: any whole 0–100. Errors are keyed like the schema's
-        // so they show under the right box.
+        // Each sport's own advance per period: a whole 0–100 percentage, or a whole taka
+        // amount (0 or more) in fixed mode. Only the box for the selected mode is checked.
+        // Errors are keyed like the schema's so they show under the right box.
         const nextAdvErrors: Record<string, string> = {};
         named.forEach((sc) => {
             const i = f.sportConfigs.indexOf(sc);
-            if (!isValidAdvancePercent(advanceNum(sc.advancePercent))) nextAdvErrors[`sportConfigs.${i}.advancePercent`] = ADVANCE_ERROR;
-            if (!isValidAdvancePercent(advanceNum(sc.nightAdvancePercent))) nextAdvErrors[`sportConfigs.${i}.nightAdvancePercent`] = ADVANCE_ERROR;
+            if (sc.advanceType === "FIXED") {
+                if (!isValidAdvanceFixed(advanceNum(sc.advanceFixedAmount))) nextAdvErrors[`sportConfigs.${i}.advanceFixedAmount`] = FIXED_ERROR;
+            } else if (!isValidAdvancePercent(advanceNum(sc.advancePercent))) {
+                nextAdvErrors[`sportConfigs.${i}.advancePercent`] = ADVANCE_ERROR;
+            }
+            if (sc.nightAdvanceType === "FIXED") {
+                if (!isValidAdvanceFixed(advanceNum(sc.nightAdvanceFixedAmount))) nextAdvErrors[`sportConfigs.${i}.nightAdvanceFixedAmount`] = FIXED_ERROR;
+            } else if (!isValidAdvancePercent(advanceNum(sc.nightAdvancePercent))) {
+                nextAdvErrors[`sportConfigs.${i}.nightAdvancePercent`] = ADVANCE_ERROR;
+            }
         });
         setAdvErrors(nextAdvErrors);
         if (Object.keys(nextAdvErrors).length > 0) return;
 
-        const sportConfigs = named.map((sc) => ({
-            ...sc,
-            id: sc.id || slugify(sc.name),
-            advancePercent: Number(sc.advancePercent),
-            nightAdvancePercent: Number(sc.nightAdvancePercent),
-        }));
+        // A percentage box left invalid while its period is in fixed mode keeps the
+        // saved percentage (it is not sent), so switching back later restores it.
+        const sportConfigs = named.map((sc) => {
+            const {
+                advancePercent, nightAdvancePercent,
+                advanceFixedAmount, nightAdvanceFixedAmount,
+                ...rest
+            } = sc;
+            const dayPct = advanceNum(advancePercent);
+            const nightPct = advanceNum(nightAdvancePercent);
+            const dayFixed = advanceNum(advanceFixedAmount);
+            const nightFixed = advanceNum(nightAdvanceFixedAmount);
+            return {
+                ...rest,
+                id: sc.id || slugify(sc.name),
+                ...(isValidAdvancePercent(dayPct) ? { advancePercent: dayPct } : {}),
+                ...(isValidAdvancePercent(nightPct) ? { nightAdvancePercent: nightPct } : {}),
+                ...(sc.advanceType === "FIXED" ? { advanceFixedAmount: dayFixed } : {}),
+                ...(sc.nightAdvanceType === "FIXED" ? { nightAdvanceFixedAmount: nightFixed } : {}),
+            };
+        });
 
         // Sports this save actually changed (or added), diffed against the venue
         // snapshot this form was loaded with. The server applies only these and
@@ -245,8 +302,12 @@ function VenueForm({ venue, defaultAdvance }: { venue: Branch; defaultAdvance: S
                     sv.name !== sc.name ||
                     (sv.image || "") !== sc.image ||
                     (sv.active ?? true) !== sc.active ||
-                    sv.advancePercent !== sc.advancePercent ||
-                    sv.nightAdvancePercent !== sc.nightAdvancePercent
+                    (sc.advancePercent !== undefined && sv.advancePercent !== sc.advancePercent) ||
+                    (sc.nightAdvancePercent !== undefined && sv.nightAdvancePercent !== sc.nightAdvancePercent) ||
+                    savedType(sv.advanceType, sv.advanceFixedAmount) !== sc.advanceType ||
+                    savedType(sv.nightAdvanceType, sv.nightAdvanceFixedAmount) !== sc.nightAdvanceType ||
+                    (sc.advanceFixedAmount !== undefined && sv.advanceFixedAmount !== sc.advanceFixedAmount) ||
+                    (sc.nightAdvanceFixedAmount !== undefined && sv.nightAdvanceFixedAmount !== sc.nightAdvanceFixedAmount)
                 );
             })
             .map((sc) => sc.id);
@@ -391,33 +452,81 @@ function VenueForm({ venue, defaultAdvance }: { venue: Branch; defaultAdvance: S
                                     </span>
                                 </div>
 
-                                {/* Sport-wise advance payment (0–100%) for day and night slots */}
+                                {/* Sport-wise advance payment for day and night slots: 0–100% or a fixed ৳ amount */}
                                 <fieldset className="space-y-2">
                                     <legend className="text-sm font-semibold">Advance payment</legend>
                                     <div className="grid gap-3 sm:grid-cols-2">
-                                        <Input
-                                            label={`Day (%) · ${DAY_WINDOW_LABEL}`}
-                                            type="number"
-                                            inputMode="numeric"
-                                            min={0}
-                                            max={100}
-                                            value={s.advancePercent}
-                                            error={advErrors[`sportConfigs.${i}.advancePercent`] ?? fields[`sportConfigs.${i}.advancePercent`]}
-                                            onChange={(e) => updateSport(i, { advancePercent: e.target.value })}
-                                        />
-                                        <Input
-                                            label={`Night (%) · ${NIGHT_WINDOW_LABEL}`}
-                                            type="number"
-                                            inputMode="numeric"
-                                            min={0}
-                                            max={100}
-                                            value={s.nightAdvancePercent}
-                                            error={advErrors[`sportConfigs.${i}.nightAdvancePercent`] ?? fields[`sportConfigs.${i}.nightAdvancePercent`]}
-                                            onChange={(e) => updateSport(i, { nightAdvancePercent: e.target.value })}
-                                        />
+                                        <div className="space-y-2">
+                                            <Select
+                                                label={`Day payment type · ${DAY_WINDOW_LABEL}`}
+                                                value={s.advanceType}
+                                                error={fields[`sportConfigs.${i}.advanceType`]}
+                                                onChange={(e) => updateSport(i, { advanceType: e.target.value as AdvanceType })}
+                                            >
+                                                <option value="PERCENT">Percentage (%)</option>
+                                                <option value="FIXED">Fixed Amount (৳)</option>
+                                            </Select>
+                                            {s.advanceType === "FIXED" ? (
+                                                <Input
+                                                    label={`Day (৳) · ${DAY_WINDOW_LABEL}`}
+                                                    type="number"
+                                                    inputMode="numeric"
+                                                    min={0}
+                                                    step={1}
+                                                    value={s.advanceFixedAmount}
+                                                    error={advErrors[`sportConfigs.${i}.advanceFixedAmount`] ?? fields[`sportConfigs.${i}.advanceFixedAmount`]}
+                                                    onChange={(e) => updateSport(i, { advanceFixedAmount: e.target.value })}
+                                                />
+                                            ) : (
+                                                <Input
+                                                    label={`Day (%) · ${DAY_WINDOW_LABEL}`}
+                                                    type="number"
+                                                    inputMode="numeric"
+                                                    min={0}
+                                                    max={100}
+                                                    value={s.advancePercent}
+                                                    error={advErrors[`sportConfigs.${i}.advancePercent`] ?? fields[`sportConfigs.${i}.advancePercent`]}
+                                                    onChange={(e) => updateSport(i, { advancePercent: e.target.value })}
+                                                />
+                                            )}
+                                        </div>
+                                        <div className="space-y-2">
+                                            <Select
+                                                label={`Night payment type · ${NIGHT_WINDOW_LABEL}`}
+                                                value={s.nightAdvanceType}
+                                                error={fields[`sportConfigs.${i}.nightAdvanceType`]}
+                                                onChange={(e) => updateSport(i, { nightAdvanceType: e.target.value as AdvanceType })}
+                                            >
+                                                <option value="PERCENT">Percentage (%)</option>
+                                                <option value="FIXED">Fixed Amount (৳)</option>
+                                            </Select>
+                                            {s.nightAdvanceType === "FIXED" ? (
+                                                <Input
+                                                    label={`Night (৳) · ${NIGHT_WINDOW_LABEL}`}
+                                                    type="number"
+                                                    inputMode="numeric"
+                                                    min={0}
+                                                    step={1}
+                                                    value={s.nightAdvanceFixedAmount}
+                                                    error={advErrors[`sportConfigs.${i}.nightAdvanceFixedAmount`] ?? fields[`sportConfigs.${i}.nightAdvanceFixedAmount`]}
+                                                    onChange={(e) => updateSport(i, { nightAdvanceFixedAmount: e.target.value })}
+                                                />
+                                            ) : (
+                                                <Input
+                                                    label={`Night (%) · ${NIGHT_WINDOW_LABEL}`}
+                                                    type="number"
+                                                    inputMode="numeric"
+                                                    min={0}
+                                                    max={100}
+                                                    value={s.nightAdvancePercent}
+                                                    error={advErrors[`sportConfigs.${i}.nightAdvancePercent`] ?? fields[`sportConfigs.${i}.nightAdvancePercent`]}
+                                                    onChange={(e) => updateSport(i, { nightAdvancePercent: e.target.value })}
+                                                />
+                                            )}
+                                        </div>
                                     </div>
                                     <p className="text-xs text-evergreen/70">
-                                        Any whole number from 0 to 100. 0 = no advance (the full price is paid at the venue); 100 = full payment online.
+                                        Percentage: any whole number from 0 to 100 (100 = full payment online). Fixed amount: whole taka, 0 or more; if the booking costs less, only the booking total is taken. 0 = no advance (the full price is paid at the venue).
                                     </p>
                                 </fieldset>
 

@@ -1,5 +1,5 @@
 "use client";
-import { CalendarDays, ChevronDown, RefreshCw } from "lucide-react";
+import { CalendarDays, RefreshCw } from "lucide-react";
 import { Button } from "@/components/ui/Button";
 
 export interface FlowVenue {
@@ -76,7 +76,6 @@ export function FilterBar({
                                         <option key={s} value={s}>{s}</option>
                                     ))}
                                 </select>
-                                <ChevronDown size={16} aria-hidden className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-evergreen/50" />
                             </>
                         )}
                     </div>
@@ -107,7 +106,6 @@ export function FilterBar({
                                 </>
                             )}
                         </select>
-                        <ChevronDown size={16} aria-hidden className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-evergreen/50" />
                     </div>
                 </section>
 

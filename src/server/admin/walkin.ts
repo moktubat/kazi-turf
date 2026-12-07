@@ -180,6 +180,7 @@ export async function createWalkIn(
         advanceAmount: paid, // what was actually received at the counter
         balanceAmount: priced.total - paid,
         advancePercentSnapshot: q.advancePercent,
+        ...(q.advanceType === "FIXED" ? { advanceTypeSnapshot: "FIXED" as const, advanceFixedSnapshot: q.advanceFixedAmount ?? 0 } : {}),
         vatRatePercentSnapshot: q.vatRatePercent,
         source: "counter",
         holdExpiresAt: now.toISOString(),

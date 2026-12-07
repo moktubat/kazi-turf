@@ -36,6 +36,9 @@ export interface Booking {
     advanceAmount: number;
     balanceAmount: number;
     advancePercentSnapshot: number;
+    // Present only when a fixed-amount advance applied (0% snapshot then); absent = percentage.
+    advanceTypeSnapshot?: "PERCENT" | "FIXED";
+    advanceFixedSnapshot?: number;
     vatRatePercentSnapshot: number | null;
     source: "online" | "counter";
     holdExpiresAt: string;

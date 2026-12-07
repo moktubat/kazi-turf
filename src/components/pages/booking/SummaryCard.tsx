@@ -35,12 +35,15 @@ export function SummaryCard({
     amounts,
     loading,
     advancePercent,
+    advanceLabel,
     error,
 }: {
     info: SelectionInfo | null;
     amounts: Amounts | null;
     loading: boolean;
     advancePercent: number;
+    /** Overrides the "(30%)" label, e.g. "fixed amount" for a fixed-taka advance. */
+    advanceLabel?: string;
     error?: string;
 }) {
     const adjustment = amounts ? amounts.originalSubtotal - amounts.subtotal : 0; // + saved, − extra
@@ -121,7 +124,7 @@ export function SummaryCard({
                                 )}
                                 <Row label="Total" value={formatBDT(amounts.total)} strong />
                                 </dl>
-                                {/* The advance is set per sport (0–100%). 0% = nothing online. */}
+                                {/* The advance is set per sport (0–100% or a fixed ৳ amount). 0 = nothing online. */}
                                 <dl className="my-2 rounded-xl bg-mint p-3">
                                     {amounts.advance === 0 && amounts.total > 0 ? (
                                         <>
@@ -131,7 +134,7 @@ export function SummaryCard({
                                     ) : (
                                         <>
                                             <Row
-                                                label={`Advance due now (${advancePercent}%)`}
+                                                label={`Advance due now (${advanceLabel ?? `${advancePercent}%`})`}
                                                 value={isPayableAmount(amounts.advance) ? formatBDT(amounts.advance) : "৳—"}
                                                 strong
                                             />

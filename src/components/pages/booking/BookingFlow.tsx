@@ -18,7 +18,7 @@ import { SummaryBar } from "./SummaryBar";
 import { SummaryCard, type Amounts, type SelectionInfo } from "./SummaryCard";
 import DateStrip from "./DateStrip";
 import { addDays, slotLengthMinutes, toMinutes } from "@/lib/time";
-import { advanceAmount, advancePercentAt, type SportAdvance } from "@/lib/advance";
+import { advanceDue, advanceRuleAt, type AdvanceRule, type SportAdvance } from "@/lib/advance";
 
 export interface FlowInitial {
     sport: string;
@@ -244,12 +244,16 @@ export function BookingFlow({
     // The server quote is the source of truth; this preview uses the same rule
     // (lib/advance) so the numbers match while the quote is loading.
     const sportAdv = policy.advanceBySport[info?.sport ?? sport] ?? policy.advanceBySport[sport];
-    const displayAdvancePercent =
+    const displayRule: AdvanceRule =
         quoteState.status === "ready" && quoteState.quote
-            ? quoteState.quote.advancePercent
+            ? quoteState.quote.advanceType === "FIXED"
+                ? { type: "FIXED", value: quoteState.quote.advanceFixedAmount ?? 0 }
+                : { type: "PERCENT", value: quoteState.quote.advancePercent }
             : sportAdv && info
-                ? advancePercentAt(sportAdv, toMinutes(info.start))
-                : sportAdv?.advancePercent ?? 0;
+                ? advanceRuleAt(sportAdv, toMinutes(info.start))
+                : { type: "PERCENT", value: sportAdv?.advancePercent ?? 0 };
+    const displayAdvancePercent = displayRule.type === "PERCENT" ? displayRule.value : 0;
+    const displayAdvanceLabel = displayRule.type === "FIXED" ? "fixed amount" : undefined;
 
     // After the hold exists, show the server's saved amounts, not the preview.
     // While the quote is loading or has failed, fall back to the per-cell estimate
@@ -281,8 +285,8 @@ export function BookingFlow({
                     vat: 0,
                     vatRate: null,
                     total: estimate.subtotal,
-                    advance: advanceAmount(estimate.subtotal, displayAdvancePercent),
-                    balance: estimate.subtotal - advanceAmount(estimate.subtotal, displayAdvancePercent),
+                    advance: advanceDue(estimate.subtotal, displayRule),
+                    balance: estimate.subtotal - advanceDue(estimate.subtotal, displayRule),
                 }
                 : null;
 
@@ -468,6 +472,7 @@ export function BookingFlow({
                                 amounts={amounts}
                                 loading={quoteLoading}
                                 advancePercent={displayAdvancePercent}
+                                advanceLabel={displayAdvanceLabel}
                                 user={user}
                                 selection={{ pitchId: sel.pitchId, cellStarts: sel.cellStarts }}
                                 hold={hold}
@@ -489,6 +494,7 @@ export function BookingFlow({
                                 amounts={amounts}
                                 loading={quoteLoading}
                                 advancePercent={displayAdvancePercent}
+                                advanceLabel={displayAdvanceLabel}
                                 error={quoteState.error}
                             />
                             {step === 1 && (

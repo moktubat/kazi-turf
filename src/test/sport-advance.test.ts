@@ -8,7 +8,8 @@ import { branches } from "@/data/branches";
 import { pricingRules } from "@/data/pricing";
 import { policies } from "@/data/site";
 import {
-    advanceAmount, advancePercentAt, isNightStart, isValidAdvancePercent, sportAdvance, sportAdvanceLines, sportConfigFor,
+    advanceAmount, advanceDue, advancePercentAt, advanceRuleAt, isNightStart, isValidAdvanceFixed, isValidAdvancePercent,
+    sportAdvance, sportAdvanceLines, sportConfigFor,
 } from "@/lib/advance";
 import { addDays, dhakaToUtc } from "@/lib/time";
 import { todayDhaka } from "@/lib/time.server";
@@ -37,10 +38,18 @@ const customer = mk("cust-sport-adv", "CUSTOMER");
 const FOOTBALL = "bogura-a";
 const CRICKET = "bogura-c";
 
-function setSport(name: string, adv: Partial<Pick<SportConfig, "advancePercent" | "nightAdvancePercent">>) {
+type AdvFields =
+    | "advancePercent" | "nightAdvancePercent"
+    | "advanceType" | "advanceFixedAmount" | "nightAdvanceType" | "nightAdvanceFixedAmount";
+
+function setSport(name: string, adv: Partial<Pick<SportConfig, AdvFields>>) {
     const sc = branches[0].sportConfigs.find((s) => s.name === name)!;
     delete sc.advancePercent;
     delete sc.nightAdvancePercent;
+    delete sc.advanceType;
+    delete sc.advanceFixedAmount;
+    delete sc.nightAdvanceType;
+    delete sc.nightAdvanceFixedAmount;
     Object.assign(sc, adv);
 }
 
@@ -123,6 +132,100 @@ describe("venue schema: sport advance", () => {
 
     it("still accepts a sport sent without advance fields (older clients)", () => {
         expect(branchUpdateSchema.safeParse(payload({})).success).toBe(true);
+    });
+
+    it.each([0, 200, 500])("accepts a fixed ৳%i for day and night", (n) => {
+        expect(branchUpdateSchema.safeParse(payload({
+            advanceType: "FIXED", advanceFixedAmount: n, nightAdvanceType: "FIXED", nightAdvanceFixedAmount: n,
+        })).success).toBe(true);
+    });
+
+    it.each([-1, -200, 12.5, 199.99])("rejects a fixed amount of %s (whole taka, 0 or more)", (n) => {
+        expect(branchUpdateSchema.safeParse(payload({ advanceType: "FIXED", advanceFixedAmount: n })).success).toBe(false);
+        expect(branchUpdateSchema.safeParse(payload({ nightAdvanceType: "FIXED", nightAdvanceFixedAmount: n })).success).toBe(false);
+    });
+
+    it("rejects fixed mode with no amount, and an unknown payment type", () => {
+        expect(branchUpdateSchema.safeParse(payload({ advanceType: "FIXED" })).success).toBe(false);
+        expect(branchUpdateSchema.safeParse(payload({ nightAdvanceType: "FIXED" })).success).toBe(false);
+        expect(branchUpdateSchema.safeParse(payload({ advanceType: "AMOUNT", advanceFixedAmount: 200 })).success).toBe(false);
+    });
+
+    it.each([-1, 101, 12.5])("an invalid percentage %s is still rejected alongside a fixed setting", (n) => {
+        expect(branchUpdateSchema.safeParse(payload({ advanceType: "FIXED", advanceFixedAmount: 200, advancePercent: n })).success).toBe(false);
+        expect(branchUpdateSchema.safeParse(payload({ nightAdvanceType: "PERCENT", nightAdvancePercent: n })).success).toBe(false);
+    });
+});
+
+describe("fixed-amount advance helpers", () => {
+    const FIXED = (value: number) => ({ type: "FIXED" as const, value });
+    const PERCENT = (value: number) => ({ type: "PERCENT" as const, value });
+
+    it.each([
+        [1500, 200, 200, 1300],
+        [1500, 500, 500, 1000],
+        [300, 500, 300, 0], // capped at the total
+        [1500, 0, 0, 1500], // ৳0 = no advance
+    ])("total ৳%i, fixed ৳%i → advance ৳%i, payable at venue ৳%i", (total, fixed, advance, balance) => {
+        const a = advanceDue(total, FIXED(fixed));
+        expect(a).toBe(advance);
+        expect(total - a).toBe(balance);
+    });
+
+    it("a fixed amount on a ৳0 total asks for nothing", () => {
+        expect(advanceDue(0, FIXED(200))).toBe(0);
+    });
+
+    it("percentage mode calculates exactly as before (rounding and ৳1 minimum)", () => {
+        expect(advanceDue(1500, PERCENT(20))).toBe(300);
+        expect(advanceDue(1500, PERCENT(0))).toBe(0);
+        for (const [total, pct] of [[1500, 20], [1500, 0], [1500, 100], [30, 1], [1001, 33], [1003, 50], [0, 50]]) {
+            expect(advanceDue(total, PERCENT(pct))).toBe(advanceAmount(total, pct));
+        }
+        expect(advanceAmount(30, 1)).toBe(1); // never rounds a required advance down to ৳0
+        expect(advanceAmount(1001, 33)).toBe(330); // 330.33 → 330
+        expect(advanceAmount(1003, 50)).toBe(502); // 501.5 → 502
+    });
+
+    it("day and night each use their own type and value, split at 6 AM", () => {
+        const adv = sportAdvance(
+            { advancePercent: 30, nightAdvancePercent: 100, nightAdvanceType: "FIXED", nightAdvanceFixedAmount: 500 },
+            { advancePercent: 30, nightAdvancePercent: 100 }
+        );
+        for (const m of [0, 3 * 60, 5 * 60 + 59]) expect(advanceRuleAt(adv, m)).toEqual(FIXED(500));
+        for (const m of [6 * 60, 18 * 60, 23 * 60 + 59]) expect(advanceRuleAt(adv, m)).toEqual(PERCENT(30));
+
+        const flipped = sportAdvance(
+            { advancePercent: 30, nightAdvancePercent: 40, advanceType: "FIXED", advanceFixedAmount: 200 },
+            { advancePercent: 30, nightAdvancePercent: 100 }
+        );
+        expect(advanceRuleAt(flipped, 6 * 60)).toEqual(FIXED(200));
+        expect(advanceRuleAt(flipped, 5 * 60 + 59)).toEqual(PERCENT(40));
+    });
+
+    it("a sport with no payment type saved behaves as percentage, unchanged", () => {
+        const fb = { advancePercent: 30, nightAdvancePercent: 100 };
+        const adv = sportAdvance({ advancePercent: 20, nightAdvancePercent: 40 }, fb);
+        expect(adv).toEqual({ advancePercent: 20, nightAdvancePercent: 40 });
+        expect(advanceRuleAt(adv, 18 * 60)).toEqual(PERCENT(20));
+        expect(advanceRuleAt(adv, 3 * 60)).toEqual(PERCENT(40));
+        expect(advanceRuleAt(sportAdvance(undefined, fb), 18 * 60)).toEqual(PERCENT(30));
+    });
+
+    it("fixed mode without a valid amount, or PERCENT with a leftover amount, stays percentage", () => {
+        const fb = { advancePercent: 30, nightAdvancePercent: 100 };
+        for (const bad of [undefined, -5, 12.5]) {
+            const adv = sportAdvance({ advancePercent: 20, advanceType: "FIXED", advanceFixedAmount: bad }, fb);
+            expect(advanceRuleAt(adv, 18 * 60)).toEqual(PERCENT(20));
+        }
+        const leftover = sportAdvance({ advancePercent: 20, advanceType: "PERCENT", advanceFixedAmount: 500 }, fb);
+        expect(leftover).toEqual({ advancePercent: 20, nightAdvancePercent: 100 });
+        expect(advanceRuleAt(leftover, 18 * 60)).toEqual(PERCENT(20));
+    });
+
+    it("only whole taka amounts from ৳0 are valid fixed amounts", () => {
+        for (const n of [0, 1, 200, 500, 1_000_000]) expect(isValidAdvanceFixed(n)).toBe(true);
+        for (const n of [-1, 12.5, NaN, Infinity, "200", null, 1_000_001]) expect(isValidAdvanceFixed(n)).toBe(false);
     });
 });
 
@@ -258,5 +361,87 @@ describe("each sport uses its own advance", () => {
         expect(by("Badminton")).toMatchObject({ advancePercent: 0, nightAdvancePercent: 0 });
         expect(quote(CRICKET, [new Date(cell(18))]).advancePercent).toBe(20);
         expect(quote(FOOTBALL, [new Date(cell(18))]).advancePercent).toBe(50);
+    });
+
+    /* ---------- Fixed-amount advance through the server quote and booking ---------- */
+
+    it("a day fixed amount drives the quote", () => {
+        setSport("Football", { advancePercent: 30, nightAdvancePercent: 100, advanceType: "FIXED", advanceFixedAmount: 200 });
+        const q = quote(FOOTBALL, [new Date(cell(18))]);
+        expect(q.total).toBeGreaterThan(200);
+        expect(q).toMatchObject({ advanceType: "FIXED", advanceFixedAmount: 200, advancePercent: 0, advance: 200 });
+        expect(q.balance).toBe(q.total - 200);
+    });
+
+    it.each([
+        [500, 500, 1500],
+        [5000, 2000, 0], // capped at the ৳2,000 night total
+        [0, 0, 2000], // ৳0 = no advance
+    ])("a night fixed ৳%i on a ৳2,000 slot → advance ৳%i, balance ৳%i", (fixed, advance, balance) => {
+        setSport("Cricket", { advancePercent: 20, nightAdvancePercent: 40, nightAdvanceType: "FIXED", nightAdvanceFixedAmount: fixed });
+        expect(quote(CRICKET, [new Date(cell(3))])).toMatchObject({ total: 2000, advanceType: "FIXED", advance, balance });
+    });
+
+    it("day and night keep their own mode: fixed night does not change the day percentage", () => {
+        setSport("Cricket", { advancePercent: 20, nightAdvancePercent: 40, nightAdvanceType: "FIXED", nightAdvanceFixedAmount: 500 });
+        const d = quote(CRICKET, [new Date(cell(18))]);
+        expect(d).toMatchObject({ advanceType: "PERCENT", advanceFixedAmount: null, advancePercent: 20 });
+        expect(d.advance).toBe(advanceAmount(d.total, 20));
+        expect(quote(CRICKET, [new Date(cell(3))])).toMatchObject({ advanceType: "FIXED", advance: 500 });
+    });
+
+    it("the first slot decides day or night (Dhaka time)", () => {
+        setSport("Cricket", { advancePercent: 50, nightAdvancePercent: 40, nightAdvanceType: "FIXED", nightAdvanceFixedAmount: 300 });
+        // 4:30 AM (night) then 6:00 AM (day): the night rule applies to the whole booking.
+        const n = quote(CRICKET, [new Date(cell(4.5)), new Date(cell(6))]);
+        expect(n).toMatchObject({ advanceType: "FIXED", advance: 300 });
+        expect(n.balance).toBe(n.total - 300);
+        // Starting at 6:00 AM sharp is day: the day percentage applies.
+        const d = quote(CRICKET, [new Date(cell(6)), new Date(cell(7.5))]);
+        expect(d).toMatchObject({ advanceType: "PERCENT", advancePercent: 50 });
+        expect(d.advance).toBe(advanceAmount(d.total, 50));
+    });
+
+    it("a sport with percentages only (no type saved) quotes exactly as before", () => {
+        setSport("Football", { advancePercent: 30, nightAdvancePercent: 100 });
+        const d = quote(FOOTBALL, [new Date(cell(18))]);
+        expect(d).toMatchObject({ advanceType: "PERCENT", advanceFixedAmount: null, advancePercent: 30 });
+        expect(d.advance).toBe(advanceAmount(d.total, 30));
+        expect(quote(FOOTBALL, [new Date(cell(3))])).toMatchObject({ advanceType: "PERCENT", advancePercent: 100, advance: 2000, balance: 0 });
+    });
+
+    it("online booking with a fixed advance saves that amount and a FIXED snapshot", async () => {
+        setSport("Football", { advancePercent: 30, nightAdvancePercent: 100, advanceType: "FIXED", advanceFixedAmount: 200 });
+        const b = await createBooking(customer, { pitchId: FOOTBALL, cellStarts: [cell(18)], phone: "01711111111" });
+        expect(b).toMatchObject({ bookingStatus: "PENDING_PAYMENT", paymentStatus: "NOT_STARTED", advanceAmount: 200 });
+        expect(b.balanceAmount).toBe(b.total - 200);
+        const saved = await BookingModel.findOne({ bookingCode: b.code }).lean<Booking>();
+        expect(saved).toMatchObject({ advanceAmount: 200, advancePercentSnapshot: 0, advanceTypeSnapshot: "FIXED", advanceFixedSnapshot: 200 });
+    });
+
+    it("online booking with a percentage advance saves no fixed snapshot (records unchanged)", async () => {
+        setSport("Football", { advancePercent: 50, nightAdvancePercent: 50 });
+        const b = await createBooking(customer, { pitchId: FOOTBALL, cellStarts: [cell(19.5)], phone: "01711111111" });
+        const saved = await BookingModel.findOne({ bookingCode: b.code }).lean<Booking>();
+        expect(saved!.advancePercentSnapshot).toBe(50);
+        expect(saved!.advanceTypeSnapshot).toBeUndefined();
+        expect(saved!.advanceFixedSnapshot).toBeUndefined();
+    });
+
+    it("online booking with a fixed ৳0 advance is confirmed at once with nothing online", async () => {
+        setSport("Cricket", { advancePercent: 20, nightAdvancePercent: 20, advanceType: "FIXED", advanceFixedAmount: 0 });
+        const b = await createBooking(customer, { pitchId: CRICKET, cellStarts: [cell(18)], phone: "01711111111" });
+        expect(b).toMatchObject({ bookingStatus: "CONFIRMED", paymentStatus: "PARTIALLY_PAID", advanceAmount: 0, holdActive: false });
+        expect(b.balanceDue).toBe(b.total);
+        const saved = await BookingModel.findOne({ bookingCode: b.code }).lean<Booking>();
+        expect(await PaymentModel.countDocuments({ bookingId: saved!.id })).toBe(0);
+    });
+
+    it("walk-ins suggest the fixed amount, capped at the total", async () => {
+        setSport("Cricket", { advancePercent: 20, nightAdvancePercent: 20, advanceType: "FIXED", advanceFixedAmount: 300 });
+        expect(await quoteWalkIn(staff, CRICKET, [cell(22.5)])).toMatchObject({ advanceType: "FIXED", advanceFixedAmount: 300, advance: 300 });
+        setSport("Cricket", { advancePercent: 20, nightAdvancePercent: 20, advanceType: "FIXED", advanceFixedAmount: 999_999 });
+        const capped = await quoteWalkIn(staff, CRICKET, [cell(22.5)]);
+        expect(capped.advance).toBe(capped.total);
     });
 });

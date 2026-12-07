@@ -217,6 +217,7 @@ export async function createBooking(
         advanceAmount: q.advance,
         balanceAmount: q.balance,
         advancePercentSnapshot: q.advancePercent,
+        ...(q.advanceType === "FIXED" ? { advanceTypeSnapshot: "FIXED" as const, advanceFixedSnapshot: q.advanceFixedAmount ?? 0 } : {}),
         vatRatePercentSnapshot: q.vatRatePercent,
         source: "online",
         // No hold to time out when nothing has to be paid.

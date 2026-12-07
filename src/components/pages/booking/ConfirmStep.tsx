@@ -27,6 +27,8 @@ interface ConfirmStepProps {
     amounts: Amounts | null;
     loading: boolean;
     advancePercent: number;
+    /** Overrides the "(30%)" label, e.g. "fixed amount". */
+    advanceLabel?: string;
     user: FlowUser | null;
     selection: { pitchId: string; cellStarts: string[] };
     hold: BookingDto | null;
@@ -44,6 +46,7 @@ export function ConfirmStep({
     amounts,
     loading,
     advancePercent,
+    advanceLabel,
     user,
     selection,
     hold,
@@ -172,7 +175,7 @@ export function ConfirmStep({
 
             {/* Summary shows here on phones/tablets; on large screens it lives in the sticky sidebar. */}
             <div className="lg:hidden">
-                <SummaryCard info={info} amounts={amounts} loading={loading} advancePercent={advancePercent} />
+                <SummaryCard info={info} amounts={amounts} loading={loading} advancePercent={advancePercent} advanceLabel={advanceLabel} />
             </div>
 
             {!user && (

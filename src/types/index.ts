@@ -17,6 +17,12 @@ export interface SportConfig {
   // Optional: sports saved before this existed fall back to Policies' venue-wide values.
   advancePercent?: number;       // slots starting 6 AM–12 AM
   nightAdvancePercent?: number;  // slots starting 12 AM–6 AM
+  // Optional fixed-amount mode per period (whole taka, capped at the payable total).
+  // Missing type = "PERCENT", so sports saved before this existed are unchanged.
+  advanceType?: "PERCENT" | "FIXED";
+  advanceFixedAmount?: number;
+  nightAdvanceType?: "PERCENT" | "FIXED";
+  nightAdvanceFixedAmount?: number;
 }
 
 export interface Branch {

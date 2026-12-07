@@ -368,9 +368,13 @@ export function WalkInForm({
                     error={errors.cashReceived}
                     hint={
                         quote
-                            ? `Any amount from ${formatBDT(0)} (no advance) to ${formatBDT(payable)}. ${quote.advancePercent > 0
-                                ? `Suggested advance ${formatBDT(suggestedAdvance)} (${quote.advancePercent}% for this sport).`
-                                : "This sport needs no advance."
+                            ? `Any amount from ${formatBDT(0)} (no advance) to ${formatBDT(payable)}. ${quote.advanceType === "FIXED"
+                                ? (quote.advanceFixedAmount ?? 0) > 0
+                                    ? `Suggested advance ${formatBDT(suggestedAdvance)} (fixed ${formatBDT(quote.advanceFixedAmount ?? 0)} for this sport).`
+                                    : "This sport needs no advance."
+                                : quote.advancePercent > 0
+                                    ? `Suggested advance ${formatBDT(suggestedAdvance)} (${quote.advancePercent}% for this sport).`
+                                    : "This sport needs no advance."
                             }${balanceAfter !== null ? ` Balance after: ${formatBDT(balanceAfter)}.` : ""}`
                             : undefined
                     }
