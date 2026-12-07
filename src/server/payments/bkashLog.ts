@@ -1,18 +1,16 @@
-// QC audit log for bKash API traffic: appends one JSON line per event to
-//   <project>/logs/bkash-<YYYY-MM-DD>.log
-// The bKash team's QC step asks for the grant / create / execute (and query) request and
-// response payloads of a successful sandbox transaction — share that day's file with them.
+// bKash API event logging: persists one MongoDB record per API response/error event to the
+// bkash_api_logs collection (see persistBkashApiLog below). There is deliberately NO file-based
+// transaction logging: the backend never creates a `logs` folder and never writes transaction
+// data files.
 //
 // Safety rules:
-// - Secrets are REDACTED before writing (passwords, app secret, tokens, signatures) — the
-//   log is safe to email. Payment IDs, trxIDs, amounts and statuses stay readable.
+// - Secrets are REDACTED before persisting (passwords, app secret, tokens, signatures).
+//   Payment IDs, trxIDs, amounts and statuses stay readable.
 // - Logging never throws and never blocks the payment: failures fall back to console.warn.
-// - On by default against the sandbox (what QC needs); OFF against the live gateway and in
-//   tests unless BKASH_LOG=true. Set BKASH_LOG=false to force off, BKASH_LOG_DIR to relocate.
+// - On by default against the sandbox; OFF against the live gateway and in tests unless
+//   BKASH_LOG=true. Set BKASH_LOG=false to force off.
 import "server-only";
 import { randomUUID } from "node:crypto";
-import { appendFile, mkdir } from "node:fs/promises";
-import path from "node:path";
 
 // "payer" covers payerAccount / payerReference (the customer's wallet number and the phone
 // we sent as payerReference — both personal data bKash QC must NOT receive in clear).
@@ -58,12 +56,8 @@ export function loggingEnabled(baseUrl?: string): boolean {
     const flag = process.env.BKASH_LOG?.toLowerCase();
     if (flag === "true") return true;
     if (flag === "false") return false;
-    // Default: sandbox only (QC phase). Live traffic is not logged to disk.
+    // Default: sandbox only (QC phase). Live traffic is not persisted.
     return !!baseUrl?.includes("sandbox");
-}
-
-function logDir(): string {
-    return process.env.BKASH_LOG_DIR?.trim() || path.join(process.cwd(), "logs");
 }
 
 export interface BkashLogEvent {
@@ -99,9 +93,9 @@ const paymentIdOf = (body: unknown): string | undefined => {
 };
 
 /* ---------- MongoDB persistence (bkash_api_logs) ----------
-   Same gate as the file log (sandbox by default, BKASH_LOG=true to force). Only response and
-   error events are persisted — the request bodies carry the credentials. Fire-and-forget:
-   a failing write logs a warning and never touches the payment flow. */
+   Gate: sandbox by default, BKASH_LOG=true to force. Only response and error events are
+   persisted — the request bodies carry the credentials. Fire-and-forget: a failing write
+   logs a warning and never touches the payment flow. */
 
 const pendingLogWrites: Promise<unknown>[] = [];
 
@@ -142,31 +136,9 @@ async function persistBkashApiLog(e: BkashLogEvent, ctx: BkashCallCtx | undefine
     }
 }
 
-/** Fire-and-forget JSON-line append + Mongo persistence. Never throws; errors are visible in the server console. */
+/** Fire-and-forget MongoDB persistence. Never throws; errors are visible in the server console. */
 export function logBkash(e: BkashLogEvent, baseUrl?: string, ctx?: BkashCallCtx): void {
     if (!loggingEnabled(baseUrl)) return;
-    const line = JSON.stringify({
-        ts: new Date().toISOString(),
-        ...e,
-        correlationId: ctx?.correlationId,
-        bookingRef: ctx?.bookingRef,
-        invoice: ctx?.invoice,
-        paymentId: ctx?.paymentId ?? paymentIdOf(e.body),
-        tokenRef: ctx?.tokenRef,
-        parentTokenRef: ctx?.parentTokenRef,
-        headers: e.headers ? (maskPayload(e.headers) as Record<string, string>) : undefined,
-        body: e.body === undefined ? undefined : maskPayload(e.body),
-    });
-    const dir = logDir();
-    const file = path.join(dir, `bkash-${new Date().toISOString().slice(0, 10)}.log`);
-    void (async () => {
-        try {
-            await mkdir(dir, { recursive: true });
-            await appendFile(file, line + "\n", "utf8");
-        } catch (err) {
-            console.warn(`[bkash] could not write QC log (${file}):`, err instanceof Error ? err.message : err);
-        }
-    })();
 
     // Persistent copy for the Super-Admin export: responses and transport errors only.
     if (e.event === "response" || e.event === "error") {

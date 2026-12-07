@@ -81,7 +81,6 @@ beforeEach(async () => {
     delete g.__ktBkashToken;
     delete g.__ktBkashTokenInflight;
     process.env.BKASH_LOG = "true"; // the test gate for loggingEnabled()
-    process.env.BKASH_LOG_DIR = "/tmp/bkash-log-test";
     process.env.BKASH_BASE_URL = "https://tokenized.sandbox.bka.sh/v2/";
     process.env.BKASH_APP_KEY = APP_KEY;
     process.env.BKASH_APP_SECRET = APP_SECRET;
@@ -196,7 +195,7 @@ describe("bkash_api_logs persistence", () => {
 
         // Transport failure: fetch rejects (bKash unreachable).
         vi.mocked(fetchMock).mockRejectedValue(new Error("connect ETIMEDOUT"));
-        await bkashExecute("PID-OFFLINE", { correlationId: "corr-NET", bookingRef: "KT-TEST02", invoice: "KTTEST02" }).catch(() => {});
+        await bkashExecute("PID-OFFLINE", { correlationId: "corr-NET", bookingRef: "KT-TEST02", invoice: "KTTEST02" }).catch(() => { });
         await awaitBkashApiLogWrites();
         const net = await getLogs({ correlationId: "corr-NET" });
         expect(net).toHaveLength(1);

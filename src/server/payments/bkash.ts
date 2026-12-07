@@ -143,11 +143,10 @@ const g = globalThis as unknown as {
     __ktBkashTokenInflight?: Promise<string>;
 };
 
-// Logs every request/response pair to logs/bkash-<date>.log for the bKash QC handover
-// (secrets are redacted before writing — see bkashLog.ts). API RESPONSES (and transport
-// errors) are additionally persisted to the bkash_api_logs MongoDB collection, tagged with
-// the caller's correlation context, so the Super Admin can export one sandbox transaction's
-// grant → create → execute responses for the bKash team.
+// API responses (and transport errors) are persisted to the bkash_api_logs MongoDB collection,
+// tagged with the caller's correlation context, so the Super Admin can export one sandbox
+// transaction's grant → create → execute responses for the bKash team. No file-based
+// transaction logging is performed (no `logs` folder, no transaction data files).
 import { logBkash, type BkashCallCtx } from "./bkashLog";
 
 async function post(url: string, body: unknown, headers: Record<string, string>, baseUrl?: string, ctx?: BkashCallCtx) {

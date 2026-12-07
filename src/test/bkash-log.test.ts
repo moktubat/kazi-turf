@@ -1,7 +1,8 @@
-// Tests for the bKash QC audit log (src/server/payments/bkashLog.ts): secret redaction,
-// JSONL file writing to logs/bkash-<date>.log, and that a full client round-trip
-// (grant + create with stubbed fetch) lands in the log with credentials masked.
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+// Tests for the bKash API event logging module (src/server/payments/bkashLog.ts): secret
+// redaction, the persistence gate, and the guarantee that NO file-based transaction logging
+// happens — the backend must never create a `logs` folder or write bKash transaction data
+// files, even on a full sandbox round-trip with logging enabled.
+import { mkdtemp, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -14,23 +15,10 @@ import { loggingEnabled, maskPayload } from "@/server/payments/bkashLog";
 
 let dir: string;
 
-const waitForLog = async (): Promise<string> => {
-    const file = path.join(dir, `bkash-${new Date().toISOString().slice(0, 10)}.log`);
-    for (let i = 0; i < 50; i++) {
-        try {
-            return await readFile(file, "utf8");
-        } catch {
-            await new Promise((r) => setTimeout(r, 20)); // writes are fire-and-forget
-        }
-    }
-    throw new Error(`log file never appeared: ${file}`);
-};
-
 beforeEach(async () => {
     fetchMock.mockReset();
     dir = await mkdtemp(path.join(tmpdir(), "bkash-log-"));
     vi.stubEnv("BKASH_LOG", "true");
-    vi.stubEnv("BKASH_LOG_DIR", dir);
 });
 
 afterEach(async () => {
@@ -101,15 +89,15 @@ describe("loggingEnabled", () => {
         vi.stubEnv("BKASH_LOG", "");
         try {
             expect(loggingEnabled("https://tokenized.sandbox.bka.sh/v2/")).toBe(true);
-            expect(loggingEnabled("https://tokenized.pay.bka.sh/v2/")).toBe(false); // live traffic is not logged
+            expect(loggingEnabled("https://tokenized.pay.bka.sh/v2/")).toBe(false); // live traffic is not persisted
         } finally {
             vi.stubEnv("NODE_ENV", "test");
         }
     });
 });
 
-describe("QC log capture", () => {
-    it("logs the full grant + create round-trip with secrets redacted", async () => {
+describe("no file-based transaction logging", () => {
+    it("a full grant + create round-trip writes no log file and no `logs` folder, even with BKASH_LOG=true", async () => {
         Object.assign(process.env, {
             BKASH_BASE_URL: "https://tokenized.sandbox.bka.sh/v2/",
             BKASH_APP_KEY: "test-app-key",
@@ -123,20 +111,11 @@ describe("QC log capture", () => {
 
         await bkashCreate({ amount: 500, invoice: "KTABC1231", payerReference: "01711111111", callbackURL: "https://site.test/api/payments/bkash/callback" });
 
-        const text = await waitForLog();
-        const events = text.trim().split("\n").map((l) => JSON.parse(l) as Record<string, unknown>);
+        // Give any (removed) fire-and-forget file write ample time to have run.
+        await new Promise((r) => setTimeout(r, 300));
 
-        const grantReq = events.find((e) => e.event === "request" && String(e.api).endsWith("/auth/grant-token")) as Record<string, unknown>;
-        expect(grantReq.body).toEqual({ app_key: "[REDACTED]", app_secret: "[REDACTED]" });
-        expect(grantReq.headers).toMatchObject({ username: "[REDACTED]", password: "[REDACTED]" });
-
-        const createRes = events.find((e) => e.event === "response" && String(e.api).endsWith("/payment/create")) as Record<string, unknown>;
-        expect((createRes.body as Record<string, unknown>).paymentId).toBe("PID1");
-        expect(typeof createRes.durationMs).toBe("number");
-
-        // The actual secrets must appear nowhere in the file.
-        expect(text).not.toContain("test-password");
-        expect(text).not.toContain("test-app-secret");
-        expect(text).not.toContain("tok-1");
+        // The working directory must gain neither a `logs` folder nor any bkash-*.log file.
+        expect(await readdir(dir)).toEqual([]);
+        expect(await readdir(process.cwd())).not.toContain("logs");
     });
 });
