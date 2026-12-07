@@ -11,15 +11,16 @@ import { formatBDT, formatDateLong, formatDiscount, formatTime, formatTime12 } f
 import { formatDateTime } from "@/lib/formatAdmin";
 import { hasVerifiedPayment, printReceipt } from "@/lib/printReceipt";
 import type { Role } from "@/types";
-import type { AdminBookingDto, AuditEntryDto } from "@/types/admin";
+import type { AdminBookingDto, AuditEntryDto, RefundSummaryDto } from "@/types/admin";
+import { CopyButton } from "@/components/ui/CopyButton";
 import { CancelForm, CheckOutForm, ChargeForm, CheckInForm, CollectForm, DiscountForm, NoteForm, UndoCheckInForm, UndoCheckOutForm } from "./ActionForms";
-import { RefundReview } from "./RefundReview";
+import { RefundReview, statusLabel as refundLabel, statusTone as refundTone } from "./RefundReview";
 
 type Mode = null | "checkin" | "checkout" | "undocheckout" | "collect" | "cancel" | "discount" | "charge" | "note" | "undo";
 type State =
     | { kind: "loading" }
     | { kind: "error"; message: string }
-    | { kind: "ready"; booking: AdminBookingDto; audit: AuditEntryDto[] };
+    | { kind: "ready"; booking: AdminBookingDto; audit: AuditEntryDto[]; refunds: RefundSummaryDto[] };
 
 const chip = {
     VALID: { cls: "bg-emerald/25 text-evergreen", Icon: Check },
@@ -51,6 +52,16 @@ function Line({
     );
 }
 
+/** A full reference ID (wraps, never truncated here) with a copy button beside it. */
+function CopyableId({ value, label }: { value: string; label: string }) {
+    return (
+        <span className="inline-flex items-center justify-end gap-0.5">
+            <span className="break-all font-mono text-xs">{value}</span>
+            <CopyButton value={value} label={label} className="-my-2.5" />
+        </span>
+    );
+}
+
 export function BookingPanel({
     code,
     role,
@@ -71,8 +82,8 @@ export function BookingPanel({
     // The request: resolves to the next state, or null when aborted. It never sets state itself.
     const request = useCallback(
         (signal?: AbortSignal): Promise<State | null> =>
-            api<{ booking: AdminBookingDto; audit: AuditEntryDto[] }>(`/api/admin/bookings/${encodeURIComponent(code)}`, { signal }).then(
-                (r): State => ({ kind: "ready", booking: r.booking, audit: r.audit }),
+            api<{ booking: AdminBookingDto; audit: AuditEntryDto[]; refunds?: RefundSummaryDto[] }>(`/api/admin/bookings/${encodeURIComponent(code)}`, { signal }).then(
+                (r): State => ({ kind: "ready", booking: r.booking, audit: r.audit, refunds: r.refunds ?? [] }),
                 (e): State | null =>
                     isAbort(e) // panel closed or replaced: drop the stale response
                         ? null
@@ -141,7 +152,8 @@ export function BookingPanel({
         );
     }
 
-    const { booking: b, audit } = state;
+    const { booking: b, audit, refunds } = state;
+    const showRefundReview = role === "SUPER_ADMIN" && (b.paymentStatus === "REFUND_PENDING" || b.paymentStatus === "REFUNDED");
     const c = chip[b.checkIn.state];
     // "Checked in · Due": the customer arrived but the balance is still unpaid.
     const dueAfterArrival = (b.bookingStatus === "CHECKED_IN" || b.bookingStatus === "COMPLETED") && b.balanceDue > 0;
@@ -237,23 +249,62 @@ export function BookingPanel({
             </dl>
 
             {b.payments.length > 0 && (
-                <div>
-                    <h3 className="mb-1.5 text-sm font-bold">Payments</h3>
-                    <ul className="space-y-1 text-sm">
+                <section aria-labelledby="payment-info-heading">
+                    <h3 id="payment-info-heading" className="mb-1.5 text-sm font-bold">Payment information</h3>
+                    {/* One card per payment record: a booking can have several (advance, balance, retries). */}
+                    <ul className="space-y-2 text-sm">
                         {b.payments.map((p) => (
-                            <li key={p.id} className={`flex justify-between gap-4 ${p.status === "SUCCESS" ? "" : "text-evergreen/60"}`}>
-                                <span className="min-w-0 break-words">
-                                    {p.kind === "ADVANCE" ? "Advance" : "Balance"} · {p.provider === "CASH" ? "Cash" : "bKash"}
+                            <li key={p.id} className={`rounded-xl border border-evergreen/10 p-3 ${p.status === "SUCCESS" ? "" : "text-evergreen/60"}`}>
+                                <p className="mb-1.5 font-semibold">{p.kind === "ADVANCE" ? "Advance" : "Balance"} payment</p>
+                                <dl className="space-y-1">
+                                    <Line label="Provider" value={p.provider === "CASH" ? "Cash" : "bKash"} />
                                     {/* Only successful payments count towards "Paid so far". */}
-                                    {p.status !== "SUCCESS" && <span className="text-xs font-semibold"> · {paymentStatusLabel(p.status)}</span>}
-                                    {p.reference && <span className="font-mono text-xs"> {p.reference}</span>}
-                                    <span className="block text-xs text-evergreen/70">{formatDateTime(p.at)}</span>
-                                </span>
-                                <span className="shrink-0 font-semibold">{formatBDT(p.amount)}</span>
+                                    <Line label="Status" value={p.status === "SUCCESS" ? "Paid" : paymentStatusLabel(p.status)} />
+                                    <Line label={p.status === "SUCCESS" ? "Paid amount" : "Amount"} value={formatBDT(p.amount)} />
+                                    {p.provider === "BKASH" && (
+                                        <Line
+                                            label="bKash Transaction ID"
+                                            value={p.reference ? <CopyableId value={p.reference} label={`bKash transaction ID ${p.reference}`} /> : "—"}
+                                        />
+                                    )}
+                                    {p.provider === "BKASH" && p.providerPaymentId && (
+                                        <Line
+                                            label="bKash paymentID"
+                                            value={<CopyableId value={p.providerPaymentId} label={`bKash paymentID ${p.providerPaymentId}`} />}
+                                        />
+                                    )}
+                                    {p.createdAt && <Line label="Created" value={formatDateTime(p.createdAt)} />}
+                                    {p.status === "SUCCESS" && p.verifiedAt && <Line label="Completed" value={formatDateTime(p.verifiedAt)} />}
+                                    {/* Older payloads without createdAt keep the single timestamp they had. */}
+                                    {!p.createdAt && <Line label="Date" value={formatDateTime(p.at)} />}
+                                </dl>
                             </li>
                         ))}
                     </ul>
-                </div>
+                </section>
+            )}
+
+            {/* Recorded refunds, kept apart from payment references. Super Admins see the full
+                refund review below instead (same records, with the decision workflow). */}
+            {refunds.length > 0 && !showRefundReview && (
+                <section aria-labelledby="refund-info-heading">
+                    <h3 id="refund-info-heading" className="mb-1.5 text-sm font-bold">Refunds</h3>
+                    <ul className="space-y-2 text-sm">
+                        {refunds.map((r) => (
+                            <li key={r.id} className="rounded-xl border border-evergreen/10 p-3">
+                                <dl className="space-y-1">
+                                    <Line label="Status" value={<Badge tone={refundTone[r.status]}>{refundLabel[r.status]}</Badge>} />
+                                    {r.approvedAmount != null && <Line label="Approved amount" value={formatBDT(r.approvedAmount)} />}
+                                    {r.method && <Line label="Refund method" value={r.method === "BKASH_API" ? "bKash Refund API" : "Manual"} />}
+                                    {r.refundedAt && <Line label="Refunded at" value={formatDateTime(r.refundedAt)} />}
+                                    {r.reference && (
+                                        <Line label="Refund reference" value={<CopyableId value={r.reference} label={`refund reference ${r.reference}`} />} />
+                                    )}
+                                </dl>
+                            </li>
+                        ))}
+                    </ul>
+                </section>
             )}
 
             {b.note && (
@@ -268,7 +319,7 @@ export function BookingPanel({
 
             {/* Super-Admin refund review: policy calculation, decision and execution audit.
                 Shown whenever refund money is (or was) in play on this booking. */}
-            {(role === "SUPER_ADMIN" && (b.paymentStatus === "REFUND_PENDING" || b.paymentStatus === "REFUNDED")) && (
+            {showRefundReview && (
                 <RefundReview code={b.code} paymentStatus={b.paymentStatus} onChanged={onChanged} />
             )}
 

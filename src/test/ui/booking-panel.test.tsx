@@ -4,7 +4,7 @@
 // is shown in red.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, render, screen } from "@testing-library/react";
-import type { AdminBookingDto } from "@/types/admin";
+import type { AdminBookingDto, PaymentDto, RefundSummaryDto } from "@/types/admin";
 
 const apiMock = vi.fn();
 vi.mock("@/lib/api", async (orig) => ({ ...(await orig<typeof import("@/lib/api")>()), api: (...a: unknown[]) => apiMock(...a) }));
@@ -16,6 +16,10 @@ const can = (over: Partial<AdminBookingDto["can"]> = {}): AdminBookingDto["can"]
     handleRequest: false, editDiscount: false, editCharge: false, editNote: false, undoCheckIn: false, ...over,
 });
 
+const pay = (p: Pick<PaymentDto, "id" | "provider" | "kind" | "amount" | "status" | "at"> & Partial<PaymentDto>): PaymentDto => ({
+    reference: null, providerPaymentId: null, createdAt: p.at, verifiedAt: p.status === "SUCCESS" ? p.at : null, ...p,
+});
+
 const booking = (over: Partial<AdminBookingDto>): AdminBookingDto =>
     ({
         code: "KT-SUU3LV", bookingStatus: "CONFIRMED", paymentStatus: "PARTIALLY_PAID", source: "counter",
@@ -24,7 +28,7 @@ const booking = (over: Partial<AdminBookingDto>): AdminBookingDto =>
         additionalChargeAmount: 0, additionalChargeReason: null, vatRatePercent: null, vatAmount: 0, total: 2700,
         advancePaid: 500, balanceDue: 2200, note: null, cancelReason: null, changeRequest: null,
         checkIn: { state: "OUTSIDE_WINDOW", message: "Check-in opens at 7:15 PM.", opensAt: "" },
-        payments: [{ id: "p1", provider: "CASH", kind: "ADVANCE", amount: 500, status: "SUCCESS", reference: null, at: "2026-11-23T13:02:00.000Z" }],
+        payments: [pay({ id: "p1", provider: "CASH", kind: "ADVANCE", amount: 500, status: "SUCCESS", at: "2026-11-23T13:02:00.000Z" })],
         can: can(),
         ...over,
     }) as AdminBookingDto;
@@ -82,8 +86,8 @@ describe("after undo check-out with the balance reversed", () => {
             booking({
                 checkedInAt: null,
                 payments: [
-                    { id: "p1", provider: "CASH", kind: "ADVANCE", amount: 1000, status: "SUCCESS", reference: null, at: "2026-11-25T06:33:00.000Z" },
-                    { id: "p2", provider: "CASH", kind: "BALANCE", amount: 900, status: "VOIDED", reference: null, at: "2026-11-25T06:34:00.000Z" },
+                    pay({ id: "p1", provider: "CASH", kind: "ADVANCE", amount: 1000, status: "SUCCESS", at: "2026-11-25T06:33:00.000Z" }),
+                    pay({ id: "p2", provider: "CASH", kind: "BALANCE", amount: 900, status: "VOIDED", at: "2026-11-25T06:34:00.000Z" }),
                 ],
                 total: 1900, balanceDue: 900, advancePaid: 1000,
                 can: can({ collectBalance: true }),
@@ -125,5 +129,58 @@ describe("Checked in · Due", () => {
         await show(checkedIn({ paymentStatus: "PAID", balanceDue: 0, can: can({ checkOut: true }) }));
         expect(screen.queryByText(/^Due ৳/)).toBeNull();
         expect(screen.getByText("Already checked in at 9:21 PM.")).toBeTruthy();
+    });
+});
+describe("Payment information and refunds", () => {
+    const bkashAdvance = pay({
+        id: "p1", provider: "BKASH", kind: "ADVANCE", amount: 500, status: "SUCCESS", at: "2026-11-23T13:02:00.000Z",
+        reference: "BKT9X2Y7Z1", providerPaymentId: "TR0011ABCDEF",
+    });
+
+    it("shows each payment separately with its trxID, paymentID and copy actions", async () => {
+        const writeText = vi.fn().mockResolvedValue(undefined);
+        Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
+        await show(
+            booking({
+                source: "online",
+                payments: [
+                    pay({ id: "p0", provider: "BKASH", kind: "ADVANCE", amount: 500, status: "FAILED", at: "2026-11-23T13:00:00.000Z", providerPaymentId: "TR00FAILED" }),
+                    bkashAdvance,
+                    pay({ id: "p2", provider: "CASH", kind: "BALANCE", amount: 2200, status: "SUCCESS", at: "2026-11-25T13:00:00.000Z" }),
+                ],
+            })
+        );
+        expect(screen.getByRole("heading", { name: "Payment information" })).toBeTruthy();
+        expect(screen.getAllByText("bKash Transaction ID")).toHaveLength(2); // both bKash rows; the cash row has none
+        expect(screen.getByText("BKT9X2Y7Z1")).toBeTruthy();
+        expect(screen.getByText("TR0011ABCDEF")).toBeTruthy(); // paymentID, labelled separately
+        expect(screen.getAllByText("bKash paymentID")).toHaveLength(2);
+        expect(screen.getAllByText("Paid amount")).toHaveLength(2);
+        expect(screen.getByText("Failed")).toBeTruthy();
+
+        screen.getByRole("button", { name: "Copy bKash transaction ID BKT9X2Y7Z1" }).click();
+        expect(writeText).toHaveBeenCalledWith("BKT9X2Y7Z1");
+    });
+
+    it("a cash-only counter booking shows no bKash transaction ID", async () => {
+        await show(booking({}));
+        expect(screen.queryByText("bKash Transaction ID")).toBeNull();
+        expect(screen.getByText("Provider").nextElementSibling?.textContent).toBe("Cash");
+    });
+
+    it("recorded refunds are listed separately from payments (staff view)", async () => {
+        const refund: RefundSummaryDto = {
+            id: "r1", status: "COMPLETED", approvedAmount: 500, method: "MANUAL", refundedAt: "2026-11-24T10:00:00.000Z",
+            reference: "REF-778899", decidedAt: "2026-11-24T09:00:00.000Z", createdAt: "2026-11-24T08:00:00.000Z",
+        };
+        apiMock.mockResolvedValue({ booking: booking({ paymentStatus: "REFUNDED", payments: [bkashAdvance] }), audit: [], refunds: [refund] });
+        render(<BookingPanel code="KT-SUU3LV" role="STAFF" onChanged={() => undefined} />);
+        await screen.findByRole("heading", { name: "Refunds" });
+        expect(screen.getByText("Refund completed")).toBeTruthy();
+        expect(screen.getByText("Manual")).toBeTruthy();
+        expect(screen.getByText("REF-778899")).toBeTruthy();
+        expect(screen.getByRole("button", { name: "Copy refund reference REF-778899" })).toBeTruthy();
+        // The refund reference is never presented as the payment's transaction ID.
+        expect(screen.getByText("bKash Transaction ID").nextElementSibling?.textContent).toContain("BKT9X2Y7Z1");
     });
 });

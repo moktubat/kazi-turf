@@ -119,7 +119,8 @@ export function canCheckOut(b: Booking): boolean {
 type OpenRequestDoc = { bookingCode: string; kind: "CANCEL" | "RESCHEDULE"; reason: string; createdAt: string };
 type PaymentDoc = {
     id: string; bookingId: string; provider: "BKASH" | "CASH"; kind: "ADVANCE" | "BALANCE"; amount: number;
-    status: "PENDING" | "SUCCESS" | "FAILED" | "VOIDED"; providerTxnId?: string; verifiedAt?: string; createdAt: string;
+    status: "PENDING" | "SUCCESS" | "FAILED" | "VOIDED"; providerTxnId?: string; providerPaymentId?: string;
+    verifiedAt?: string; createdAt: string;
     receivedBy?: string;
 };
 
@@ -216,7 +217,11 @@ export async function toAdminDto(
             kind: p.kind,
             amount: p.amount,
             status: p.status,
-            reference: p.providerTxnId ?? null,
+            // bKash references exist only on bKash rows; a cash row never carries one.
+            reference: p.provider === "BKASH" ? (p.providerTxnId ?? null) : null,
+            providerPaymentId: p.provider === "BKASH" ? (p.providerPaymentId ?? null) : null,
+            createdAt: p.createdAt,
+            verifiedAt: p.verifiedAt ?? null,
             at: p.verifiedAt ?? p.createdAt,
         })),
 

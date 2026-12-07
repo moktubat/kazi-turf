@@ -1,5 +1,5 @@
 import "server-only";
-import { BookingModel, ChangeRequestModel } from "@/models";
+import { BookingModel, ChangeRequestModel, PaymentModel, RefundRecordModel } from "@/models";
 import { auditFor } from "@/server/audit";
 import { assertBranchAccess } from "@/server/auth/guards";
 import type { ServerUser } from "@/server/auth/session";
@@ -7,7 +7,8 @@ import { toDto } from "@/server/bookings";
 import { settleExpired } from "@/server/bookings/expire";
 import { connectDb } from "@/server/db/connect";
 import { plainAll } from "@/server/db/util";
-import type { AdminBookingDto } from "@/types/admin";
+import type { AdminBookingDto, RefundSummaryDto } from "@/types/admin";
+import type { RefundRecord } from "@/types/ops";
 import type { BookingStatus, PaymentStatus } from "@/types";
 import type { Booking } from "@/types/booking";
 import { assertSuperAdmin, findBookingForStaff } from "./access";
@@ -38,17 +39,34 @@ export const BOOKINGS_PAGE_SIZE = 25;
 
 const esc = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
-/** Branch scope is enforced here, so every caller gets it for free. */
-export async function filterBookings(user: ServerUser, f: BookingFilters, now: Date, limit: number): Promise<Booking[]> {
-    if (f.branch) assertBranchAccess(user, f.branch);
-    await connectDb();
+/** bKash trxIDs are short uppercase alphanumerics; anything else is never looked up. */
+const TRX_QUERY = /^[A-Za-z0-9]{3,40}$/;
 
+/**
+ * Bookings whose SUCCESSFUL bKash payment has a trxID starting with the search text. Reads
+ * the stored Payment records (providerTxnId), not the rows on screen. Prefix match on the
+ * upper-cased text, constrained to string values so the partial providerTxnId index applies.
+ */
+async function bookingIdsByTrxId(raw: string): Promise<string[]> {
+    if (!TRX_QUERY.test(raw)) return [];
+    return PaymentModel.distinct("bookingId", {
+        provider: "BKASH",
+        status: "SUCCESS",
+        providerTxnId: { $type: "string", $regex: `^${esc(raw.toUpperCase())}` },
+    });
+}
+
+/** Branch scope only. Enforced here, so every caller gets it for free. */
+function scopeQuery(user: ServerUser, f: BookingFilters): Record<string, unknown> {
+    if (f.branch) assertBranchAccess(user, f.branch);
     const q: Record<string, unknown> = {};
     if (f.branch) q.branchId = f.branch;
     else if (user.role !== "SUPER_ADMIN") q.branchId = { $in: user.branchIds };
+    return q;
+}
 
-    await settleExpired(q, now);
-
+/** Adds the filters, the search and the cursor to a scoped query. Shared by the list, the count and the CSV. */
+async function applyFilters(q: Record<string, unknown>, f: BookingFilters): Promise<Record<string, unknown>> {
     if (f.from || f.to) q.date = { ...(f.from ? { $gte: f.from } : {}), ...(f.to ? { $lte: f.to } : {}) };
     // Expired holds are noise unless asked for, except when money moved: a payment that arrived
     // after the hold expired leaves an EXPIRED booking with a refund to make, and that must be findable.
@@ -66,6 +84,8 @@ export async function filterBookings(user: ServerUser, f: BookingFilters, now: D
             { customerName: { $regex: esc(raw), $options: "i" } },
         ];
         if (digits.length >= 3) or.push({ phone: { $regex: esc(digits) } });
+        const byTrx = await bookingIdsByTrxId(raw);
+        if (byTrx.length) or.push({ id: { $in: byTrx } });
         q.$or = or;
     }
 
@@ -74,6 +94,14 @@ export async function filterBookings(user: ServerUser, f: BookingFilters, now: D
         // Rows strictly after the cursor in ORDER. $and keeps it separate from the search $or.
         q.$and = [{ $or: [{ startAt: { $lt: startAt } }, { startAt, bookingCode: { $lt: code } }] }];
     }
+    return q;
+}
+
+export async function filterBookings(user: ServerUser, f: BookingFilters, now: Date, limit: number): Promise<Booking[]> {
+    const scope = scopeQuery(user, f);
+    await connectDb();
+    await settleExpired({ ...scope }, now);
+    const q = await applyFilters(scope, f);
 
     // Page-based paging: skip everything before the requested page. The keyset cursor
     // (`before`), when present, is the tighter bound and keeps working on top of it.
@@ -87,37 +115,9 @@ export async function countBookings(user: ServerUser, f: BookingFilters, now: Da
     // The same query filterBookings runs (scope, filters, search, cursor), but counted
     // instead of fetched. Expiry settling is skipped: settled rows change paymentStatus,
     // not the fields this count filters on.
-    if (f.branch) assertBranchAccess(user, f.branch);
+    const scope = scopeQuery(user, f);
     await connectDb();
-
-    const q: Record<string, unknown> = {};
-    if (f.branch) q.branchId = f.branch;
-    else if (user.role !== "SUPER_ADMIN") q.branchId = { $in: user.branchIds };
-
-    if (f.from || f.to) q.date = { ...(f.from ? { $gte: f.from } : {}), ...(f.to ? { $lte: f.to } : {}) };
-    if (f.bookingStatus) q.bookingStatus = f.bookingStatus;
-    else q.$nor = [{ bookingStatus: "EXPIRED", paymentStatus: { $nin: ["REFUND_PENDING", "REFUNDED"] } }];
-    if (f.paymentStatus) q.paymentStatus = f.paymentStatus;
-    if (f.source) q.source = f.source;
-    if (f.request === "open") q.bookingCode = { $in: await ChangeRequestModel.distinct("bookingCode", { status: "OPEN" }) };
-
-    const raw = f.q?.trim() ?? "";
-    if (raw) {
-        const digits = /^[\d\s+-]+$/.test(raw) ? raw.replace(/\D/g, "").replace(/^88/, "") : "";
-        const or: Record<string, unknown>[] = [
-            { bookingCode: { $regex: esc(raw.toUpperCase()) } },
-            { customerName: { $regex: esc(raw), $options: "i" } },
-        ];
-        if (digits.length >= 3) or.push({ phone: { $regex: esc(digits) } });
-        q.$or = or;
-    }
-
-    if (f.before) {
-        const [startAt, code] = f.before.split("|");
-        q.$and = [{ $or: [{ startAt: { $lt: startAt } }, { startAt, bookingCode: { $lt: code } }] }];
-    }
-
-    return BookingModel.countDocuments(q);
+    return BookingModel.countDocuments(await applyFilters(scope, f));
 }
 
 export async function searchBookings(user: ServerUser, f: BookingFilters, now: Date = new Date()): Promise<AdminBookingDto[]> {
@@ -153,8 +153,37 @@ export async function searchBookingsPage(
 
 export async function getBookingDetail(user: ServerUser, code: string, now: Date = new Date()) {
     const b = await findBookingForStaff(user, code);
-    const [booking, audit] = await Promise.all([toAdminDto(b, user, now), auditFor("BOOKING", b.bookingCode, 25)]);
-    return { booking, audit };
+    const [booking, audit, refunds] = await Promise.all([
+        toAdminDto(b, user, now),
+        auditFor("BOOKING", b.bookingCode, 25),
+        refundSummaries(b.bookingCode),
+    ]);
+    return { booking, audit, refunds };
+}
+
+type RefundDoc = Partial<Pick<RefundRecord, "approvedAmount" | "method" | "refundedAt" | "reference" | "decidedAt" | "createdAt">> &
+    Pick<RefundRecord, "id" | "status">;
+
+/**
+ * Recorded refunds on a booking, newest first, as read-only summaries: kept apart from the
+ * payment references. Only the safe fields are selected — the stored bKash request/response
+ * bodies and error text never leave the server.
+ */
+async function refundSummaries(bookingCode: string): Promise<RefundSummaryDto[]> {
+    const rows = await RefundRecordModel.find({ bookingCode })
+        .select({ _id: 0, id: 1, status: 1, approvedAmount: 1, method: 1, refundedAt: 1, reference: 1, decidedAt: 1, createdAt: 1 })
+        .sort({ createdAt: -1 })
+        .lean<RefundDoc[]>();
+    return rows.map((r) => ({
+        id: r.id,
+        status: r.status,
+        approvedAmount: r.approvedAmount ?? null,
+        method: r.method ?? null,
+        refundedAt: r.refundedAt ?? null,
+        reference: r.reference ?? null,
+        decidedAt: r.decidedAt ?? null,
+        createdAt: r.createdAt ?? null,
+    }));
 }
 
 // CSV cells starting with = + - @ can run as formulas in spreadsheets. Neutralise them.

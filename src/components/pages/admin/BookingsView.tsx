@@ -4,6 +4,7 @@ import { ChevronLeft, ChevronRight, Download } from "lucide-react";
 import { Badge } from "@/components/ui/Badge";
 import { Button } from "@/components/ui/Button";
 import { Card } from "@/components/ui/Card";
+import { CopyButton } from "@/components/ui/CopyButton";
 import { Input, Select } from "@/components/ui/Field";
 import { SideSheet } from "@/components/ui/SideSheet";
 import { BookingStatusBadge, PaymentStatusBadge } from "@/components/ui/StatusBadge";
@@ -11,6 +12,7 @@ import { countLabel } from "@/lib/adminMessages";
 import { ApiError, api, isAbort } from "@/lib/api";
 import type { BookingListFilters } from "@/lib/bookingFilters";
 import { formatBDT, formatDateLong, formatTime12 } from "@/lib/format";
+import { bkashTrxIds } from "@/lib/formatAdmin";
 import type { Role } from "@/types";
 import type { AdminBookingDto } from "@/types/admin";
 import { BookingPanel } from "./BookingPanel";
@@ -154,6 +156,20 @@ export function BookingsView({
         <Badge tone={s === "counter" ? "info" : "neutral"}>{s === "counter" ? "Counter" : "Online"}</Badge>
     );
 
+    // The verified bKash trxID(s), truncated on screen; the copy button copies the full value.
+    // Several successful bKash payments: the first is shown, the rest are counted (all in the drawer).
+    const paymentReference = (b: AdminBookingDto) => {
+        const ids = bkashTrxIds(b.payments);
+        if (ids.length === 0) return <span className="text-evergreen/60">—<span className="sr-only"> No bKash payment</span></span>;
+        return (
+            <div className="flex items-center gap-0.5">
+                <span className="min-w-0 max-w-[8.5rem] truncate font-mono text-xs font-semibold" title={ids[0]}>{ids[0]}</span>
+                <CopyButton value={ids[0]} label={`bKash transaction ID ${ids[0]}`} />
+                {ids.length > 1 && <span className="shrink-0 text-xs text-evergreen/70" title={ids.slice(1).join(", ")}>+{ids.length - 1}</span>}
+            </div>
+        );
+    };
+
     return (
         <div className="space-y-5">
             <Card className="space-y-4">
@@ -189,7 +205,7 @@ export function BookingsView({
                         {PAYMENT.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
                     </Select>
                     <div className="sm:col-span-2">
-                        <Input label="Search" type="search" value={q} onChange={(e) => { setQ(e.target.value); setPage(1); }} placeholder="Code, phone or name" hint="Type at least 3 characters." />
+                        <Input label="Search" type="search" value={q} onChange={(e) => { setQ(e.target.value); setPage(1); }} placeholder="Code, phone, name or bKash TrxID" hint="Type at least 3 characters." />
                     </div>
                 </div>
                 <div className="flex flex-wrap items-center justify-between gap-3">
@@ -236,11 +252,11 @@ export function BookingsView({
                 <>
                     {/* Desktop table */}
                     <div className="scrollbar-thin hidden overflow-x-auto rounded-2xl border border-evergreen/10 bg-surface shadow-sm md:block">
-                        <table className="w-full min-w-[48rem] text-left text-sm">
+                        <table className="w-full min-w-[56rem] text-left text-sm">
                             <caption className="sr-only">Bookings</caption>
                             <thead>
                                 <tr className="border-b border-evergreen/10 text-xs uppercase tracking-wide text-evergreen/70">
-                                    {["Code", "When", "Customer", "Field", "Status", "Total", "Source"].map((h) => (
+                                    {["Code", "When", "Customer", "Field", "Status", "Total", "Source", "Payment Reference"].map((h) => (
                                         <th key={h} scope="col" className="px-3 py-3 font-semibold">{h}</th>
                                     ))}
                                 </tr>
@@ -268,6 +284,7 @@ export function BookingsView({
                                             {b.balanceDue > 0 && <span className="block text-xs font-semibold text-booked">Due {formatBDT(b.balanceDue)}</span>}
                                         </td>
                                         <td className="px-3 py-3">{sourceBadge(b.source)}</td>
+                                        <td className="px-3 py-1.5">{paymentReference(b)}</td>
                                     </tr>
                                 ))}
                             </tbody>
@@ -299,6 +316,11 @@ export function BookingsView({
                                         {formatBDT(b.total)}
                                         {b.balanceDue > 0 && <span className="ml-2 font-semibold text-booked">Due {formatBDT(b.balanceDue)}</span>}
                                     </p>
+                                    {bkashTrxIds(b.payments).length > 0 && (
+                                        <p className="break-all text-xs text-evergreen/80">
+                                            bKash TrxID <span className="font-mono font-semibold text-evergreen">{bkashTrxIds(b.payments).join(", ")}</span>
+                                        </p>
+                                    )}
                                 </button>
                             </li>
                         ))}

@@ -15,7 +15,7 @@ import { formatBDT } from "@/lib/format";
 import { formatDateTime } from "@/lib/formatAdmin";
 import type { RefundRecord } from "@/types/ops";
 
-const statusTone = {
+export const statusTone = {
     PENDING: "held",
     APPROVED: "info",
     REJECTED: "booked",
@@ -24,7 +24,7 @@ const statusTone = {
     FAILED: "booked",
 } as const;
 
-const statusLabel = {
+export const statusLabel = {
     PENDING: "Review pending",
     APPROVED: "Approved — not paid yet",
     REJECTED: "Rejected",

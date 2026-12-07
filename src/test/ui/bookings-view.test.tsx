@@ -2,8 +2,9 @@
 // BookingsView (2026-11-17): arriving through another link while mounted adopts the new
 // `initial` filters; local edits survive re-renders that keep the same `initial`.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { BookingListFilters } from "@/lib/bookingFilters";
+import type { AdminBookingDto } from "@/types/admin";
 
 const apiMock = vi.fn();
 vi.mock("@/lib/api", async (orig) => ({ ...(await orig<typeof import("@/lib/api")>()), api: (...a: unknown[]) => apiMock(...a) }));
@@ -49,5 +50,47 @@ describe("BookingsView filters from the URL", () => {
         fireEvent.change(screen.getByLabelText("From"), { target: { value: "2026-10-01" } });
         rerender(view({ ...defaults }));
         expect(value("From")).toBe("2026-10-01");
+    });
+});
+
+describe("Payment Reference column", () => {
+    const row = (code: string, source: "online" | "counter", payments: AdminBookingDto["payments"]) =>
+        ({
+            code, source, payments, customerName: "Rahim", phone: "01711112222", pitchName: "Pitch B", sport: "Football",
+            date: "2026-11-25", start: "19:30", end: "21:00", bookingStatus: "CONFIRMED", paymentStatus: "PARTIALLY_PAID",
+            advancePaid: 500, total: 1600, balanceDue: 1100, changeRequest: null,
+        }) as unknown as AdminBookingDto;
+    const p = (over: Partial<AdminBookingDto["payments"][number]>): AdminBookingDto["payments"][number] => ({
+        id: "p", provider: "BKASH", kind: "ADVANCE", amount: 500, status: "SUCCESS", reference: null, providerPaymentId: null,
+        createdAt: "2026-11-20T10:00:00.000Z", verifiedAt: "2026-11-20T10:01:00.000Z", at: "2026-11-20T10:01:00.000Z", ...over,
+    });
+
+    it("shows the verified bKash trxID with a copy action, and — otherwise", async () => {
+        const writeText = vi.fn().mockResolvedValue(undefined);
+        Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
+        apiMock.mockResolvedValue({
+            bookings: [
+                row("KT-ONLINE1", "online", [p({ id: "a", reference: "BKTRX1234567890LONG", providerPaymentId: "TR00PAYMENTID" })]),
+                // Counter booking: a cash payment, never a bKash ID.
+                row("KT-COUNTR1", "counter", [p({ id: "b", provider: "CASH", reference: null })]),
+                // Failed bKash attempt: its paymentID must not be shown as a transaction ID.
+                row("KT-FAILED1", "online", [p({ id: "c", status: "FAILED", providerPaymentId: "TR00FAILED", verifiedAt: null })]),
+            ],
+            total: 3, page: 1, pages: 1,
+        });
+        render(view(defaults));
+        const table = await screen.findByRole("table");
+        expect(within(table).getByRole("columnheader", { name: "Payment Reference" })).toBeTruthy();
+
+        const rows = within(table).getAllByRole("row").slice(1);
+        expect(within(rows[0]).getByTitle("BKTRX1234567890LONG").className).toContain("truncate");
+        expect(rows[0].textContent).not.toContain("TR00PAYMENTID");
+        expect(rows[1].textContent).toContain("—");
+        expect(rows[2].textContent).toContain("—");
+        expect(rows[2].textContent).not.toContain("TR00FAILED");
+
+        fireEvent.click(within(rows[0]).getByRole("button", { name: "Copy bKash transaction ID BKTRX1234567890LONG" }));
+        await waitFor(() => expect(writeText).toHaveBeenCalledWith("BKTRX1234567890LONG"));
+        expect(screen.queryByRole("dialog")).toBeNull(); // copying does not open the booking drawer
     });
 });

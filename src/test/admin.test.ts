@@ -1,9 +1,9 @@
 // Admin guarantees: branch scope, one check-in per booking, one balance collection, walk-ins vs holds.
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { addDays, dhakaParts, dhakaToUtc } from "@/lib/time";
-import { AuditLogModel, BookingModel, CheckInModel, PaymentModel } from "@/models";
+import { AuditLogModel, BookingModel, CheckInModel, PaymentModel, RefundRecordModel } from "@/models";
 import { checkIn, collectBalance } from "@/server/admin/operations";
-import { getBookingDetail, searchBookings } from "@/server/admin/search";
+import { getBookingDetail, searchBookings, searchBookingsPage } from "@/server/admin/search";
 import { createWalkIn, quoteWalkIn } from "@/server/admin/walkin";
 import type { ServerUser } from "@/server/auth/session";
 import { createBooking } from "@/server/bookings";
@@ -113,5 +113,76 @@ describe("balance and walk-ins", () => {
         expect(b).toMatchObject({ source: "counter", bookingStatus: "CONFIRMED", paymentStatus: "PARTIALLY_PAID" });
         expect(b.balanceDue).toBe(q.total - q.advance);
         expect(await AuditLogModel.countDocuments({ action: "WALKIN_CREATED" })).toBe(1);
+    });
+});
+describe("bKash transaction ID (trxID): search and booking details", () => {
+    const payment = (id: string, bookingId: string, over: Record<string, unknown> = {}) => ({
+        id, bookingId, provider: "BKASH", kind: "ADVANCE", amount: 640, status: "SUCCESS",
+        providerPaymentId: `PID-${id}`, invoice: `INV-${id}`, createdAt: new Date().toISOString(), ...over,
+    });
+
+    beforeEach(async () => {
+        // Codes must match the real format (^KT-[A-HJ-NP-Z2-9]{6}$: no 0/O/1/I) or detail lookups reject them.
+        await BookingModel.create([
+            mk("KT-TRXA22"),
+            mk("KT-TRXB22", { id: "id-b" }),
+            mk("KT-TRXC33", { id: "id-c", branchId: "other" }),
+            mk("KT-CNTR44", { id: "id-d", source: "counter" }),
+        ]);
+        await PaymentModel.create([
+            // Distinct createdAt: payments are listed oldest first.
+            payment("pa1", "id-KT-TRXA22", { providerTxnId: "BKA7Q9ZX01", createdAt: "2026-11-20T10:00:00.000Z", verifiedAt: "2026-11-20T10:01:00.000Z" }),
+            payment("pa2", "id-KT-TRXA22", { kind: "BALANCE", amount: 960, providerTxnId: "BKA7Q9ZX02", createdAt: "2026-11-21T10:00:00.000Z", verifiedAt: "2026-11-21T10:01:00.000Z" }),
+            // A failed attempt: no trxID stored, only the bKash paymentID.
+            payment("pb1", "id-b", { status: "FAILED", providerPaymentId: "BKA7Q9ZXFAIL" }),
+            payment("pc1", "id-c", { providerTxnId: "BKA7Q9ZX99", verifiedAt: new Date().toISOString() }),
+            payment("pd1", "id-d", { provider: "CASH", providerPaymentId: undefined, invoice: undefined }),
+        ]);
+    });
+
+    it("finds bookings by a stored trxID (case-insensitive prefix), within the viewer's branches", async () => {
+        expect((await searchBookings(staff, { q: "bka7q9zx02" })).map((b) => b.code)).toEqual(["KT-TRXA22"]);
+        // Prefix of several trxIDs: staff only see their branch, Super Admin sees both.
+        expect((await searchBookings(staff, { q: "BKA7Q9" })).map((b) => b.code)).toEqual(["KT-TRXA22"]);
+        expect((await searchBookings(admin, { q: "BKA7Q9" })).map((b) => b.code).sort()).toEqual(["KT-TRXA22", "KT-TRXC33"]);
+        // The paymentID of a failed attempt is NOT a transaction ID and is never matched.
+        expect(await searchBookings(admin, { q: "BKA7Q9ZXFAIL" })).toEqual([]);
+        // Booking code / name search still work alongside it.
+        expect((await searchBookings(staff, { q: "KT-TRXB22" })).map((b) => b.code)).toEqual(["KT-TRXB22"]);
+        // The page count uses the same query.
+        expect((await searchBookingsPage(admin, { q: "BKA7Q9" })).total).toBe(2);
+    });
+
+    it("details list every payment with its own trxID / paymentID; cash rows carry no bKash reference", async () => {
+        const { booking } = await getBookingDetail(staff, "KT-TRXA22");
+        expect(booking.payments.map((p) => [p.kind, p.reference, p.providerPaymentId])).toEqual([
+            ["ADVANCE", "BKA7Q9ZX01", "PID-pa1"],
+            ["BALANCE", "BKA7Q9ZX02", "PID-pa2"],
+        ]);
+        expect(booking.payments[0].verifiedAt).toBeTruthy();
+        expect(booking.payments[0].createdAt).toBeTruthy();
+
+        const counter = (await getBookingDetail(staff, "KT-CNTR44")).booking;
+        expect(counter.payments.map((p) => [p.provider, p.reference, p.providerPaymentId])).toEqual([["CASH", null, null]]);
+
+        const failed = (await getBookingDetail(staff, "KT-TRXB22")).booking;
+        expect(failed.payments[0]).toMatchObject({ status: "FAILED", reference: null, providerPaymentId: "BKA7Q9ZXFAIL" });
+    });
+
+    it("recorded refunds come back as safe summaries, separate from payments", async () => {
+        await RefundRecordModel.create({
+            id: "rf1", bookingId: "id-KT-TRXA22", bookingCode: "KT-TRXA22", decision: "APPROVED", approvedAmount: 640,
+            method: "MANUAL", refundedAt: new Date().toISOString(), reference: "MANUAL-REF-1", status: "COMPLETED",
+            providerTrxId: "BKA7Q9ZX01", bkashRequest: { secret: "x" }, bkashResponse: { raw: "y" }, lastError: "boom",
+            createdAt: new Date().toISOString(),
+        });
+        const { refunds } = await getBookingDetail(staff, "KT-TRXA22");
+        expect(refunds).toHaveLength(1);
+        expect(refunds[0]).toMatchObject({ id: "rf1", status: "COMPLETED", approvedAmount: 640, method: "MANUAL", reference: "MANUAL-REF-1" });
+        expect(Object.keys(refunds[0]).sort()).toEqual(
+            ["approvedAmount", "createdAt", "decidedAt", "id", "method", "reference", "refundedAt", "status"]
+        );
+        expect(JSON.stringify(refunds)).not.toMatch(/secret|raw|boom/);
+        expect((await getBookingDetail(staff, "KT-TRXB22")).refunds).toEqual([]);
     });
 });

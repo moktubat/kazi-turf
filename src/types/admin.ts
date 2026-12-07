@@ -12,8 +12,30 @@ export interface PaymentDto {
     kind: "ADVANCE" | "BALANCE";
     amount: number;
     status: "PENDING" | "SUCCESS" | "FAILED" | "VOIDED";
+    /** bKash trxID (Payment.providerTxnId). Only set on a VERIFIED bKash payment; never on cash. */
     reference: string | null;
+    /** bKash paymentID (checkout session, Payment.providerPaymentId). Not a transaction ID. */
+    providerPaymentId: string | null;
+    /** When the payment record was created (checkout started / cash recorded). */
+    createdAt: string;
+    /** When the payment was verified (bKash execute/query) or the cash was recorded. */
+    verifiedAt: string | null;
     at: string;
+}
+
+/**
+ * A recorded refund, read-only (Booking details). Safe fields only: the stored bKash
+ * request/response bodies and error text are never sent to the browser.
+ */
+export interface RefundSummaryDto {
+    id: string;
+    status: "PENDING" | "APPROVED" | "REJECTED" | "PROCESSING" | "COMPLETED" | "FAILED";
+    approvedAmount: number | null;
+    method: "MANUAL" | "BKASH_API" | null;
+    refundedAt: string | null;
+    reference: string | null;
+    decidedAt: string | null;
+    createdAt: string | null;
 }
 
 export interface AdminBookingDto extends BookingDto {
