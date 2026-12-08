@@ -1,6 +1,6 @@
 "use client";
 import { useState } from "react";
-import { CircleDot, Feather, Goal, Target, Trophy } from "lucide-react";
+import { CircleDot, Feather, Goal, LayoutGrid, Target, Trophy } from "lucide-react";
 import { cn } from "@/lib/cn";
 
 export interface SportGroup {
@@ -30,7 +30,7 @@ export function SportPitchTabs({ groups }: { groups: SportGroup[] }) {
                 className="scrollbar-thin -mx-4 flex gap-2 overflow-x-auto px-4 pb-1 md:mx-0 md:flex-wrap md:overflow-visible md:px-0"
             >
                 {groups.map((g) => {
-                    const Icon = iconFor(g.name);
+                    const Icon = g.id === "all" ? LayoutGrid : iconFor(g.name);
                     const selected = g.id === active;
                     return (
                         <button

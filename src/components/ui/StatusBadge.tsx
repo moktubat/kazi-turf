@@ -1,7 +1,7 @@
 // Status = color + icon + text. Booking badges are pills; payment badges are
 // square-cornered with a border so the two never look alike.
 import {
-    CheckCircle2, Clock, XCircle, LogIn, LogOut, Flag, Ban, Wallet, BadgeCheck,
+    CheckCircle2, Clock, XCircle, LogIn, LogOut, Ban, Wallet, BadgeCheck,
     AlertTriangle, RotateCcw, CircleDashed,
 } from "lucide-react";
 import { cn } from "@/lib/cn";

@@ -111,7 +111,7 @@ export async function filterBookings(user: ServerUser, f: BookingFilters, now: D
 }
 
 /** How many bookings match the same filters the page shows — for "Page 1 of 3 · 54 bookings". */
-export async function countBookings(user: ServerUser, f: BookingFilters, now: Date): Promise<number> {
+export async function countBookings(user: ServerUser, f: BookingFilters): Promise<number> {
     // The same query filterBookings runs (scope, filters, search, cursor), but counted
     // instead of fetched. Expiry settling is skipped: settled rows change paymentStatus,
     // not the fields this count filters on.
@@ -139,7 +139,7 @@ export async function searchBookingsPage(
     const limit = Math.min(Math.max(f.limit ?? BOOKINGS_PAGE_SIZE, 1), BOOKINGS_PAGE_SIZE);
     // The total decides how many pages exist, then the requested page is clamped into
     // that range BEFORE the rows are fetched — a ?page=999 shows the last real page.
-    const total = await countBookings(user, f, now);
+    const total = await countBookings(user, f);
     const pages = Math.max(1, Math.ceil(total / limit));
     const page = Math.min(Math.max(f.page ?? 1, 1), pages);
     const rows = await filterBookings(user, { ...f, page }, now, limit);

@@ -23,7 +23,7 @@ export function VenuePanel({ venue }: { venue: Branch }) {
         );
     }
 
-    const groups: SportGroup[] = configs.map((s) => {
+    const sportGroups: SportGroup[] = configs.map((s) => {
         const list = pitches.filter((p) => p.sport === s.name);
         return {
             id: s.id,
@@ -43,6 +43,27 @@ export function VenuePanel({ venue }: { venue: Branch }) {
                 ),
         };
     });
+
+    const activeNames = new Set(configs.map((s) => s.name));
+    const allPitches = pitches.filter((p) => activeNames.has(p.sport));
+    const groups: SportGroup[] =
+        sportGroups.length > 1
+            ? [
+                  {
+                      id: "all",
+                      name: "All",
+                      count: allPitches.length,
+                      content: (
+                          <div className={grid}>
+                              {allPitches.map((p) => (
+                                  <PitchCard key={p.id} pitch={p} />
+                              ))}
+                          </div>
+                      ),
+                  },
+                  ...sportGroups,
+              ]
+            : sportGroups;
 
     return (
         <div className="space-y-10">

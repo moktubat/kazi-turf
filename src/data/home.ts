@@ -23,7 +23,7 @@ export const getHowSteps = () => [
 ] as const;
 
 export const houseRules = [
-    "Wear turf-safe footwear and socks. Outside shoes and metal studs are not allowed on the courts",
+    "Wear turf-safe shoes and socks. No outside shoes or metal studs allowed.",
     "Respect staff, other players, and the facility. No fighting or abusive language.",
     "Keep the arena clean. Use the bins provided for trash and bottles.",
     "Follow staff instructions, and remove watches, chains and rings before you play.",
