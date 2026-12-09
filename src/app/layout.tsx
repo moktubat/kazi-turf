@@ -14,7 +14,7 @@ import { HideOnRoutes } from "@/components/layout/HideOnRoutes";
 import { GoogleAnalytics, GoogleTagManagerNoScript } from "@/components/analytics/GoogleAnalytics";
 import { getPublicVenue } from "@/server/public-data";
 import { site } from "@/data/site";
-import { DEFAULT_TITLE, SHARE_IMAGE } from "@/lib/seo";
+import { DEFAULT_TITLE, SOCIAL_IMAGE } from "@/lib/seo";
 
 const jakarta = Plus_Jakarta_Sans({
     subsets: ["latin"],
@@ -51,14 +51,14 @@ export const metadata: Metadata = {
         siteName: site.name,
         title: DEFAULT_TITLE,
         description: site.seoDescription,
-        // The logo is 500×500 (it was declared 1200×630), so a square card is the honest preview.
-        images: [SHARE_IMAGE],
+        // Social sharing thumbnail (public/social_thumb.jpg), declared at its real size.
+        images: [SOCIAL_IMAGE],
     },
     twitter: {
-        card: "summary",
+        card: "summary_large_image",
         title: DEFAULT_TITLE,
         description: site.seoDescription,
-        images: [SHARE_IMAGE.url],
+        images: [{ url: SOCIAL_IMAGE.url, alt: SOCIAL_IMAGE.alt }],
     },
     robots: {
         index: true,

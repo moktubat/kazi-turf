@@ -3,8 +3,20 @@
 import type { Metadata } from "next";
 import { site } from "@/data/site";
 
-/** Logo used for social previews. Declared at its real size (500×500), so a square "summary" card. */
+/** The site logo (500×500). Used as the schema.org logo; social previews use SOCIAL_IMAGE. */
 export const SHARE_IMAGE = { url: "/sports/logo2.png", width: 500, height: 500, alt: `${site.name} logo` };
+
+/**
+ * Social sharing thumbnail (public/social_thumb.jpg) for WhatsApp, Facebook, Messenger, LinkedIn,
+ * Telegram and X. Absolute HTTPS URL; declared at the file's real size (1561×816, ≈1.91:1).
+ */
+export const SOCIAL_IMAGE = {
+    url: `${site.url}/social_thumb.jpg`,
+    width: 1561,
+    height: 816,
+    type: "image/jpeg",
+    alt: `${site.name}: indoor football, cricket and badminton in Bogura`,
+};
 
 /** Default <title> and description for pages that do not set their own. */
 export const DEFAULT_TITLE = `${site.name} | Indoor Football, Cricket & Badminton in Bogura`;
@@ -26,9 +38,14 @@ export function pageMetadata(p: { path: string; title?: string; description: str
             siteName: site.name,
             title: fullTitle,
             description: p.description,
-            images: [SHARE_IMAGE],
+            images: [SOCIAL_IMAGE],
         },
-        twitter: { card: "summary", title: fullTitle, description: p.description, images: [SHARE_IMAGE.url] },
+        twitter: {
+            card: "summary_large_image",
+            title: fullTitle,
+            description: p.description,
+            images: [{ url: SOCIAL_IMAGE.url, alt: SOCIAL_IMAGE.alt }],
+        },
     };
 }
 

@@ -69,9 +69,11 @@ describe("SEO metadata", () => {
         expect(book.openGraph?.url).toBe("/book");
         expect(book.title).toBe("Book Indoor Football, Cricket & Badminton");
         expect(home.title).toEqual({ absolute: expect.stringContaining("Kazi Sports Arena") });
-        // The share image is declared at its real size (the logo is 500×500).
-        expect(book.openGraph?.images).toEqual([expect.objectContaining({ width: 500, height: 500 })]);
-        expect(book.twitter).toMatchObject({ card: "summary" });
+        // The social thumbnail is an absolute HTTPS URL declared at its real size (1561×816).
+        const img = { url: "https://kazisports.com/social_thumb.jpg", width: 1561, height: 816, type: "image/jpeg" };
+        expect(home.openGraph?.images).toEqual([expect.objectContaining(img)]);
+        expect(book.openGraph?.images).toEqual([expect.objectContaining(img)]);
+        expect(home.twitter).toMatchObject({ card: "summary_large_image", images: [expect.objectContaining({ url: img.url })] });
     });
 
     it("robots allows the public site, blocks private areas and points to the sitemap", () => {
