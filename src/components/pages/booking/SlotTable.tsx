@@ -7,6 +7,7 @@ import type { Cell } from "@/server/availability";
 import type { PitchAvailability } from "@/types/booking";
 import type { SlotStatus } from "@/types";
 import { Tabs } from "@/components/ui/Tabs";
+import { FacilityChips } from "@/components/ui/FacilityChips";
 
 // Status = color + icon + text, never color alone.
 export interface SlotLook {
@@ -146,6 +147,7 @@ export function SlotTable({
                             {p.maxConsecutiveSlots > 1 && ` · up to ${p.maxConsecutiveSlots} consecutive slots`}
                         </p>
                     </div>
+                    <FacilityChips facilities={p.facilities} className="px-4 pt-2" />
 
                     <SlotTableHead />
 

@@ -332,6 +332,7 @@ function Details({ b, when }: { b: BookingDto; when: string }) {
     return (
         <dl className="space-y-1.5 text-sm">
             <Line label="Field" value={`${b.pitchName} · ${b.sport}`} />
+            {b.pitchFacilities.length > 0 && <Line label="Facilities" value={b.pitchFacilities.join(", ")} />}
             <Line label="When" value={when} />
         </dl>
     );

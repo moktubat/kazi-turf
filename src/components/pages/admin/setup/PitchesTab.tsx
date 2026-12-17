@@ -10,7 +10,7 @@ import { SideSheet } from "@/components/ui/SideSheet";
 import { ApiError, api } from "@/lib/api";
 import { pitchSchema, pitchUpdateSchema } from "@/schemas/setup";
 import type { SetupPitch } from "@/types/setup";
-import { venue } from "@/data/branches";
+import { venue as staticVenue } from "@/data/branches";
 import { FormActions, ListInput } from "./ui";
 import { useSave } from "./useSave";
 import { ImageUpload } from "./ImageUpload";
@@ -60,9 +60,15 @@ interface FormState {
 export function PitchesTab({
     pitches: initialPitches,
     slotMinutes,
+    venueId,
+    venueSports,
 }: {
     pitches: SetupPitch[];
     slotMinutes: number;
+    /** Live venue id from the database (falls back to the static venue). */
+    venueId?: string;
+    /** Sports the venue currently offers, as saved in the Venue tab. */
+    venueSports?: string[];
 }) {
     const router = useRouter();
     // Local state — synced from server props + updated optimistically
@@ -183,6 +189,8 @@ export function PitchesTab({
                         key={editing === "new" ? "new" : editing.id}
                         pitch={editing === "new" ? null : editing}
                         slotMinutes={slotMinutes}
+                        venueId={venueId}
+                        venueSports={venueSports}
                         onSaved={(saved) => {
                             // Show the saved values (e.g. a replaced photo) on the card at once;
                             // router.refresh() then brings the authoritative list.
@@ -236,18 +244,22 @@ export function PitchesTab({
 
 function PitchForm({
     pitch,
+    venueId,
+    venueSports,
     onSaved,
     onDone,
 }: {
     pitch: SetupPitch | null;
     slotMinutes: number;
+    venueId?: string;
+    venueSports?: string[];
     /** Called after a successful update with the values that were saved. */
     onSaved?: (saved: FormState & { id: string }) => void;
     onDone: () => void;
 }) {
     const isNew = !pitch;
-    const VENUE_ID = venue.id;
-    const VENUE_SPORTS = venue.sports;
+    const VENUE_ID = venueId ?? staticVenue.id;
+    const VENUE_SPORTS = venueSports ?? staticVenue.sports;
     const [f, setF] = useState<FormState>({
         branchId: pitch?.branchId ?? VENUE_ID,
         name: pitch?.name ?? "",

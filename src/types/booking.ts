@@ -71,6 +71,8 @@ export interface BookingDto {
     branchPhone: string;
     pitchId: string;
     pitchName: string;
+    /** Facilities of the booked field (Floodlights, Parking…), shown on the booking and receipt. */
+    pitchFacilities: string[];
     sport: string;
     date: string;
     start: string;
@@ -104,6 +106,8 @@ export interface PitchAvailability {
     name: string;
     sport: string;
     format: string;
+    /** Optional so older cached responses still render. */
+    facilities?: string[];
     maxConsecutiveSlots: number;
     cells: Cell[];
 }

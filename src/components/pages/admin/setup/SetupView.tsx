@@ -126,7 +126,14 @@ export function SetupView({ data, initialTab = "venue" }: { data: SetupData; ini
 
             <div role="tabpanel" id={`panel-${tab}`} aria-labelledby={`tab-${tab}`}>
                 {tab === "venue" && data.venue && <VenueTab venue={data.venue} defaultAdvance={data.defaultAdvance} />}
-                {tab === "pitches" && <PitchesTab pitches={data.pitches} slotMinutes={data.slotMinutes} />}
+                {tab === "pitches" && (
+                    <PitchesTab
+                        pitches={data.pitches}
+                        slotMinutes={data.slotMinutes}
+                        venueId={data.venue?.id}
+                        venueSports={data.venue?.sports}
+                    />
+                )}
                 {tab === "rates" && (
                     <RatesTab
                         rates={data.rates}

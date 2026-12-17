@@ -212,6 +212,7 @@ export function BookingFlow({
         if (cells.length === 0) return null;
         return {
             pitchName: p.name,
+            facilities: p.facilities ?? [],
             sport: p.sport,
             date,
             start: cells[0].start,

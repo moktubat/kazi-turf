@@ -4,6 +4,7 @@ import { Check, Timer, X, Wrench } from "lucide-react";
 import { Tabs } from "@/components/ui/Tabs";
 import type { Cell } from "@/server/availability";
 import type { PitchAvailability } from "@/types/booking";
+import { FacilityChips } from "@/components/ui/FacilityChips";
 import { SlotChip } from "./SlotChip";
 
 const legend = [
@@ -95,6 +96,7 @@ export function SlotGrid({
                                 {p.maxConsecutiveSlots > 1 && ` · up to ${p.maxConsecutiveSlots} consecutive slots`}
                             </p>
                         </div>
+                        <FacilityChips facilities={p.facilities} className="mb-3" />
                         <div className="grid grid-cols-3 gap-2 lg:grid-cols-4 xl:grid-cols-5">
                             {p.cells.map((c) => (
                                 <SlotChip
@@ -130,6 +132,7 @@ export function SlotGrid({
                             {active.format}
                             {active.maxConsecutiveSlots > 1 && ` · up to ${active.maxConsecutiveSlots} consecutive slots`}
                         </p>
+                        <FacilityChips facilities={active.facilities} className="mb-3" />
                         <div className="grid grid-cols-1 gap-2">
                             {active.cells.map((c) => (
                                 <SlotChip

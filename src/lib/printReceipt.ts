@@ -35,6 +35,7 @@ table{width:100%;border-collapse:collapse}td{padding:3px 0;vertical-align:top}hr
 <table>
 ${row("Customer", b.customerName)}
 ${row("Pitch", `${b.pitchName} (${b.sport})`)}
+${b.pitchFacilities?.length ? row("Facilities", b.pitchFacilities.join(", ")) : ""}
 ${row("Date", formatDateLong(b.date))}
 ${row("Time", `${b.start}-${b.end}`)}
 </table><hr><table>

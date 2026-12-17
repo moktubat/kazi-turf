@@ -2,6 +2,7 @@ import { formatBDT, formatDateLong, formatTime12, isPayableAmount } from "@/lib/
 
 export interface SelectionInfo {
     pitchName: string;
+    facilities?: string[];
     sport: string;
     date: string;
     start: string;
@@ -61,6 +62,7 @@ export function SummaryCard({
                     <>
                         <dl className="space-y-1.5 text-sm">
                             <Row label="Field" value={`${info.pitchName} · ${info.sport}`} />
+                            {!!info.facilities?.length && <Row label="Facilities" value={info.facilities.join(", ")} />}
                             <Row label="Date" value={formatDateLong(info.date)} />
                             <Row label="Time" value={`${formatTime12(info.start)}–${formatTime12(info.end)}`} />
                             <Row label="Duration" value={`${info.minutes} min (${info.slotCount} ${info.slotCount === 1 ? "slot" : "slots"})`} />

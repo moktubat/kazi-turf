@@ -50,6 +50,7 @@ export async function GET(req: NextRequest) {
             name: pitch.name,
             sport: pitch.sport,
             format: pitch.format,
+            facilities: pitch.facilities,
             maxConsecutiveSlots: pitch.maxConsecutiveSlots,
             // Staff holds look like ordinary bookings to the public (the flag is admin-only).
             cells: cells.map(({ staffHold, ...c }) => (staffHold ? { ...c, status: "BOOKED" as const } : c)),

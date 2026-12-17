@@ -100,6 +100,7 @@ export function BookingSheet({
                 <SectionLabel>Details</SectionLabel>
                 <dl className="space-y-1.5 rounded-xl border border-evergreen/10 bg-surface p-3 text-sm">
                     <Line label="Field" value={`${b.pitchName} · ${b.sport}`} />
+                    {b.pitchFacilities.length > 0 && <Line label="Facilities" value={b.pitchFacilities.join(", ")} />}
                     <Line label="Date" value={formatDateLong(b.date)} />
                     <Line label="Time" value={`${formatTime12(b.start)}–${formatTime12(b.end)}`} />
                 </dl>

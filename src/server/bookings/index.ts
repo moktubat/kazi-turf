@@ -308,6 +308,7 @@ export function toDto(b: Booking, now: Date = new Date()): BookingDto {
         branchPhone: branch?.phone ?? "",
         pitchId: b.pitchId,
         pitchName: pitch?.name ?? "",
+        pitchFacilities: pitch?.facilities ?? [],
         sport: pitch?.sport ?? "",
         date: b.date,
         start: toHHMM(dhakaParts(new Date(b.startAt)).minutes),
