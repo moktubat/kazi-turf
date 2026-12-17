@@ -74,7 +74,7 @@ export function BookingSearchForm({
                     <option value="">Any pitch</option>
                     {sportPitches.map((p) => (
                         <option key={p.id} value={p.id}>
-                            {p.name} · {p.format}
+                            {p.format ? `${p.name} · ${p.format}` : p.name}
                         </option>
                     ))}
                 </select>

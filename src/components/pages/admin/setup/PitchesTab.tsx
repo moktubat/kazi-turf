@@ -323,7 +323,7 @@ function PitchForm({
                 {/* Format — quick-select chips + free text. Shows "5 vs 5" style so clients understand. */}
                 <div className="space-y-2">
                     <Input
-                        label="Format (team size / playing style)"
+                        label="Format (team size / playing style) — optional"
                         value={f.format}
                         placeholder="e.g. 5 vs 5, 6 vs 6, 7 vs 7"
                         error={fields.format}

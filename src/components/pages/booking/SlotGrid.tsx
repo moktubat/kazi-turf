@@ -92,8 +92,7 @@ export function SlotGrid({
                         <div className="mb-2 flex flex-wrap items-baseline gap-x-3">
                             <h3 className="text-base font-bold">{p.name}</h3>
                             <p className="text-sm text-evergreen/70">
-                                {p.format}
-                                {p.maxConsecutiveSlots > 1 && ` · up to ${p.maxConsecutiveSlots} consecutive slots`}
+                                {[p.format, p.maxConsecutiveSlots > 1 && `up to ${p.maxConsecutiveSlots} consecutive slots`].filter(Boolean).join(" · ")}
                             </p>
                         </div>
                         <FacilityChips facilities={p.facilities} className="mb-3" />
@@ -129,8 +128,7 @@ export function SlotGrid({
                         className="mt-3"
                     >
                         <p className="mb-2 text-sm text-evergreen/70">
-                            {active.format}
-                            {active.maxConsecutiveSlots > 1 && ` · up to ${active.maxConsecutiveSlots} consecutive slots`}
+                            {[active.format, active.maxConsecutiveSlots > 1 && `up to ${active.maxConsecutiveSlots} consecutive slots`].filter(Boolean).join(" · ")}
                         </p>
                         <FacilityChips facilities={active.facilities} className="mb-3" />
                         <div className="grid grid-cols-1 gap-2">

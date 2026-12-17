@@ -219,8 +219,7 @@ export function DeskBoard({
                     {/* h2: the page's h1 is "Staff Desk"; there is no h2 in between */}
                     <h2 className="text-base font-bold">{active.name}</h2>
                     <p className="text-sm text-evergreen/70">
-                        {active.sport} · {active.format}
-                        {active.maxConsecutiveSlots > 1 && ` · up to ${active.maxConsecutiveSlots} consecutive slots`}
+                        {[active.sport, active.format, active.maxConsecutiveSlots > 1 && `up to ${active.maxConsecutiveSlots} consecutive slots`].filter(Boolean).join(" · ")}
                     </p>
                 </div>
                 {cells.length === 0 ? (

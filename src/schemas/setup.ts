@@ -122,7 +122,8 @@ const pitchBase = z.object({
     branchId: z.string().min(1).max(60),
     name: z.string().trim().min(2, "Enter a name").max(40, "Too long"),
     sport: z.string().trim().min(2, "Choose a sport").max(30, "Too long"),
-    format: z.string().trim().min(1, "Enter a format").max(40, "Too long"),
+    // Optional: a field may have no team-size / playing-style label.
+    format: z.string().trim().max(40, "Too long"),
     dimensions: z.string().trim().max(60, "Too long"),
     surface: z.string().trim().max(60, "Too long"),
     // Turf is open 24 hours — these are constants, not user inputs.

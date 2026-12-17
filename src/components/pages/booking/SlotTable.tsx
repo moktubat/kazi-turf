@@ -143,8 +143,7 @@ export function SlotTable({
                     <div className="flex flex-wrap items-baseline gap-x-3 px-4 pt-4">
                         <h2 className="text-base font-bold">{p.name}</h2>
                         <p className="text-sm text-evergreen/70">
-                            {p.format}
-                            {p.maxConsecutiveSlots > 1 && ` · up to ${p.maxConsecutiveSlots} consecutive slots`}
+                            {[p.format, p.maxConsecutiveSlots > 1 && `up to ${p.maxConsecutiveSlots} consecutive slots`].filter(Boolean).join(" · ")}
                         </p>
                     </div>
                     <FacilityChips facilities={p.facilities} className="px-4 pt-2" />
